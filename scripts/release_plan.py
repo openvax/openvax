@@ -13,7 +13,15 @@ from packaging.version import Version
 
 
 def load_manifest(path):
-    data = json.loads(path.read_text())
+    def unique_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"Duplicate key {key!r} in {path}")
+            result[key] = value
+        return result
+
+    data = json.loads(path.read_text(), object_pairs_hook=unique_keys)
     if not isinstance(data, dict) or data.get("schema_version") != 1:
         raise ValueError(f"Unsupported manifest schema: {path}")
     return data["packages"]
