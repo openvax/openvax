@@ -31,6 +31,19 @@ class ReleasePlanTests(unittest.TestCase):
         self.write([], {})
         self.assertEqual(plan(self.root), {"publish": [], "skip": []})
 
+    def test_duplicate_manifest_keys(self):
+        for name, packages, duplicate in [
+            ("published", '{"demo":"3.0","demo":"1.0"}', "demo"),
+            ("published", '{"demo":"1.0","demo":"3.0"}', "demo"),
+            ("packages", '[{"name":"demo","name":"other"}]', "name"),
+        ]:
+            with self.subTest(packages=packages):
+                self.write([], {})
+                path = self.root / "releases" / f"{name}.json"
+                path.write_text('{"schema_version":1,"packages":' + packages + '}')
+                with self.assertRaisesRegex(ValueError, f"Duplicate key '{duplicate}'.*{name}.json"):
+                    plan(self.root)
+
     def test_only_increased_package_is_selected(self):
         self.write([self.package("producer", "1.2.1"), self.package("consumer", "4.0")],
                    {"producer": "1.2.0", "consumer": "4.0.0"})
