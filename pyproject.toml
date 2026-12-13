@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openvax2"
+dynamic = ["version"]
+description = "Modern OpenVax end-to-end neoantigen input pipeline (SNVs, SVs, germline, chimeric RNA, fusions, MHC LOH/ASE, fast Rust RNA quant) runnable locally or on cloud/Colab via runplz."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.11"
+authors = [
+    { name = "OpenVax" },
+]
+keywords = [
+    "bioinformatics",
+    "cancer-immunotherapy",
+    "neoantigens",
+    "pipeline",
+    "structural-variants",
+    "hla-loh",
+    "vaxrank",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
+dependencies = []
+
+[project.optional-dependencies]
+pdf = ["pypdf>=4.0"]
+cloud = ["boto3>=1.34", "google-cloud-storage>=2.14"]
+vaxrank = ["vaxrank>=3.119.1"]
+dev = ["pytest>=8.0", "ruff>=0.8", "ty>=0.0.1a1"]
+
+[project.scripts]
+openvax2 = "openvax2.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "openvax2.version.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["openvax2*"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
