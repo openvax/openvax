@@ -3,119 +3,62 @@
 
 # OpenVax2
 
-OpenVax is a set of Python libraries for variant annotation, RNA-supported
-protein reconstruction, MHC prediction, and vaccine candidate ranking. Each
-library is a separate package on PyPI.
+**OpenVax2** is the modern OpenVax upstream input-preparation pipeline feeding [Vaxrank](https://github.com/openvax/vaxrank) (successor to the older Snakemake/Docker [neoantigen-vaccine-pipeline](https://github.com/openvax/neoantigen-vaccine-pipeline)).
 
-This repository plans a monorepo for those libraries. It holds the design
-documents, a release planner, and the [package atlas](https://openvax.github.io/openvax2/),
-a website showing what each package does and how they depend on each other.
+It handles raw sequencing inputs across local and cloud storage (`local`, `s3://`, `gs://`, `https://`, SRA, and vendor delivery PDFs/manifests from providers like BostonGene or Tempus), runs modern CPU-first tools locally or remotely via `runplz` (Colab, Brev, GCP, AWS, Modal, SSH), syncs outputs straight to local or cloud destinations (`s3://`, `gs://`), and assembles ready-to-run `vaxrank` flags.
 
-## Status
+## Modern toolset (CPU-only by default, zero heavy core dependencies)
 
-Design and release-tooling preparation. No libraries have been migrated, and
-no packages or container images are published from this repository yet.
-Ongoing PRs continue in each library's original repository until the
-implementation sweep. The [source inventory](docs/inventory.md) records a dated
-planning snapshot.
+| Stage | Default | Opt-in alternatives | Vaxrank input |
+|---|---|---|---|
+| **Short-read DNA alignment** | [`minibwa`](https://github.com/lh3/minibwa) (Heng Li) | `bwa-mem2` | Indexed tumor/normal BAM |
+| **Long-read DNA alignment** | [`minimap2`](https://github.com/lh3/minimap2) | — | Indexed long-read BAM |
+| **BAM & CRAM slicing** | `samtools view -T <ref>` | Remote `.bai` / `.crai` slicing | Sliced MHC/APM BAM |
+| **Somatic SNVs & indels** | `mutect2` (GATK) | `strelka2` | `--vcf` |
+| **Matched germline** | `bcftools-germline` | — | `--germline-vcf` (Isovar cis-phasing) |
+| **Somatic structural variants** | `manta` (short-read) / `sniffles2` (long-read) | `delly` | `--sv-vcf` |
+| **Purity / CN / clonality** | — | `purple` (wires CN into LILAC), `facets` | `--clonality-input`, `--tumor-purity` |
+| **Chimeric RNA & fusions** | `star` (2-pass `--chimSegmentMin 12`) + `arriba` | `star-fusion` | `--bam` (Isovar + SV-RNA), `fusions.tsv` |
+| **MHC typing, DNA LOH & BAF** | Hartwig `lilac` v2.0.1 + `mhc-baf` (`chr6p` + `B2M`) | `t1k-dna`, `lohhla` | `--mhc-alleles-file`, `--mhc-allele-status` |
+| **MHC RNA ASE & APM** | `t1k-rna` (patient-allele-filtered + `TAP1`/`TAP2`) | `arcashla` | Merged into `--mhc-allele-status` |
+| **Bulk linear TPM** | [`piscem`](https://github.com/COMBINE-lab/piscem) + `piscem-infer` (short-read) / [`oarfish`](https://github.com/COMBINE-lab/oarfish) (long-read) | `kallisto`, `salmon` | `--gene-expression-table` |
 
-For the earlier end-to-end Snakemake/Docker workflow used in the Mount Sinai
-PGV-001 trials—which still receives occasional maintenance fixes for ongoing
-use, though it is not the basis for new development in OpenVax2—see
-[neoantigen-vaccine-pipeline](https://github.com/openvax/neoantigen-vaccine-pipeline).
+## Quick start
 
-To use OpenVax now, install the individual packages from PyPI, for example:
+```bash
+pip install -e .
 
-```sh
-pip install varcode
+# List curated tools and presets
+openvax2 tools
+openvax2 presets
+
+# Extract & classify S3/GCS bucket paths from a clinical vendor PDF (e.g. BostonGene / Tempus)
+openvax2 intake clinical_delivery.pdf
+
+# Plan & render a remote Colab/Brev CPU pipeline directly from a PDF manifest, syncing outputs to S3
+openvax2 run \
+  --intake clinical_delivery.pdf \
+  --preset openvax \
+  --backend brev \
+  --output s3://my-bucket/patients/BG010720 \
+  --dry-run
+
+# Lightweight remote-sliceable MHC + RNA prep (slices HTTP/S3/GCS BAM/CRAM without full WGS download)
+openvax2 run \
+  --sample COLO829 --genome-build GRCh37 \
+  --tumor-dna-bam http://.../COLO829T.bam \
+  --normal-dna-bam http://.../COLO829R.bam \
+  --rna-sra-url SRR8615617 \
+  --preset mhc-rna --backend colab \
+  --output gs://my-bucket/colo829 --dry-run
+
+# Assemble completed tool outputs into ready-to-run Vaxrank flags
+openvax2 assemble ./openvax2_out --sample COLO829
 ```
 
-## Packages
+## Development
 
-The main libraries, in the order of the variant-to-candidate workflow:
-
-| Package | What it does |
-| --- | --- |
-| [PyEnsembl](https://github.com/openvax/pyensembl) | Query Ensembl genes, transcripts, exons, and sequences |
-| [Varcode](https://github.com/openvax/varcode) | Predict how variants change transcripts and protein sequence |
-| [Isovar](https://github.com/openvax/isovar) | Reconstruct mutant protein sequences supported by tumor RNA reads |
-| [MHCflurry](https://github.com/openvax/mhcflurry) | Predict MHC class I binding, antigen processing, and presentation |
-| [MHCTools](https://github.com/openvax/mhctools) | Run binding, presentation, immunogenicity, and processing predictors through shared interfaces |
-| [Topiary](https://github.com/openvax/topiary) | Combine peptide prediction with filtering and ranking |
-| [Vaxrank](https://github.com/openvax/vaxrank) | Rank vaccine peptide candidates and write reports |
-
-The [package atlas](https://openvax.github.io/openvax2/) also covers the
-supporting libraries (GTFparse, DataCache, Serializable, Sercol, MHCgnomes,
-MHCseqs) and reference-data packages (Osteosarc, Oncoref, PirlyGenes), with
-their direct dependencies as of 2026-10-07.
-
-## Installation options
-
-Individual packages stay the primary way to install OpenVax. Two combined
-products are planned, both built from the same individual releases:
-
-| Artifact | Purpose | Version | Availability |
-| --- | --- | --- | --- |
-| Individual PyPI packages, e.g. `varcode`, `isovar`, `vaxrank` | One library or CLI with its declared dependencies | Each keeps its own version | Available now; existing releases stay on PyPI |
-| `openvax` PyPI metapackage | A tested combination of OpenVax packages in one install | Its own stack version, pinning component versions | Planned; the PyPI name must be confirmed first |
-| `ghcr.io/openvax/openvax2` container image | The combined stack plus Python and required system libraries | Stack version plus image revision; use the digest | Planned |
-
-The metapackage will contain only dependency metadata, so existing imports such
-as `from varcode import Variant` stay the same. It will not pin every
-third-party dependency or install system libraries; the container image adds
-those. Genomes, model downloads, user data, and restricted predictor binaries
-remain separate inputs in both cases. `pip install openvax` describes the
-planned interface; nothing is published under that name yet.
-[Combined artifacts](docs/distribution.md) gives the details.
-
-## Development model
-
-After migration, each library will live under `packages/<name>/` with its own
-code, tests, build metadata, version, and release notes. A uv workspace will
-link sibling packages during development, so one PR can change a library and
-the packages that use it. Each changed wheel will still be built and tested on
-its own, outside the checkout. The repository root is tooling and will not be
-a Python distribution.
-
-[CONTRIBUTING.md](CONTRIBUTING.md) has the commands for today's tooling and the
-planned per-package workflow.
-
-## Release policy
-
-A package is published only when its own version increases. A docs edit, a
-new commit, another package's version bump, or a container rebuild does not
-republish unchanged packages.
-
-The [release planner](scripts/release_plan.py) compares each registered
-package's version with its last published version: it selects increases, skips
-equal versions, and rejects downgrades. No packages are registered yet, so the
-current plan is empty. CI runs the planner and its tests; there is no
-publishing step and no publishing credentials. The metapackage follows the same
-rule, and container images have their own revision numbers so system updates
-don't force Python releases.
-
-The production publisher is still to be built. It will recheck PyPI, validate
-artifacts, and publish only the selected package versions in dependency order.
-See [release tooling and policy](releases/README.md).
-
-## Documentation
-
-For contributors:
-
-- [Contributing](CONTRIBUTING.md): current checks and the planned development workflow
-- [Release policy](releases/README.md): how the planner selects package versions to publish
-- [Package atlas website](docs/site.md): editing, previewing, and deploying the site
-
-Planning documents (proposals and records, not usage guides):
-
-- [Design](docs/design.md): workspace, dependencies, validation, and release architecture
-- [Combined artifacts](docs/distribution.md): metapackage, lock files, container image, and data/model boundaries
-- [Migration plan](docs/migration-plan.md): readiness gates, import, validation, and cutover
-- [Decision log](docs/decisions.md): established direction and open decisions
-- [Inventory](docs/inventory.md): dated source snapshot and constraints to revisit
-
-## License
-
-Original OpenVax2 materials are licensed under the [Apache License 2.0](LICENSE).
-See [NOTICE](NOTICE). Imported packages keep their own licenses and attribution;
-third-party tools, reference datasets, and model assets keep their own terms.
+```bash
+./lint.sh
+./test.sh
+```
