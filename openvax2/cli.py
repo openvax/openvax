@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import shlex
 import sys
@@ -118,9 +119,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     try:
-        import argcomplete  # type: ignore[import-not-found]
-
-        argcomplete.autocomplete(parser)
+        argcomplete_mod = importlib.import_module("argcomplete")
+        argcomplete_mod.autocomplete(parser)
     except ImportError:
         pass
 

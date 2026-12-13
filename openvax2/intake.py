@@ -21,6 +21,7 @@ Extracts and classifies sequencing file references from:
 
 from __future__ import annotations
 
+import importlib
 import json
 import re
 import shutil
@@ -216,9 +217,8 @@ def extract_text_from_pdf(pdf_path: str | Path, *, password: str | None = None) 
 
     # 1. Preferred: pypdf (handles encrypted/password-protected clinical PDFs cleanly)
     try:
-        import pypdf  # type: ignore[import-not-found]
-
-        reader = pypdf.PdfReader(str(p))
+        pypdf_mod = importlib.import_module("pypdf")
+        reader = pypdf_mod.PdfReader(str(p))
         if reader.is_encrypted:
             if not password:
                 raise ValueError(
