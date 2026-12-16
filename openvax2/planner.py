@@ -291,23 +291,22 @@ def build_plan(
                 need_n = "normal_dna_fastq_1" in simulated and "normal_dna_bam" not in simulated
                 if not (need_t or need_n):
                     continue
-            elif tool_name == "star" and ("rna_bam" in simulated or not has_rna_reads):
-                continue
-            elif tool_name == "arriba" and (not has_rna or "fusions" not in missing_set):
-                continue
-            elif tool_name == "star-fusion" and "fusions" not in missing_set:
-                continue
-            elif tool_name in ("mutect2", "strelka2") and "vcf" not in missing_set:
-                continue
-            elif tool_name in ("manta", "delly", "sniffles2") and "sv_vcf" not in missing_set:
-                continue
-            elif tool_name == "bcftools-germline" and "germline_vcf" not in missing_set:
-                continue
-            elif tool_name in ("lilac", "t1k-dna", "mhc-baf", "t1k-rna") and not (
-                {"mhc_alleles", "mhc_allele_status"} & missing_set
+            elif (
+                (tool_name == "star" and ("rna_bam" in simulated or not has_rna_reads))
+                or (tool_name == "arriba" and (not has_rna or "fusions" not in missing_set))
+                or (tool_name == "star-fusion" and "fusions" not in missing_set)
+                or (tool_name in ("mutect2", "strelka2") and "vcf" not in missing_set)
+                or (tool_name in ("manta", "delly", "sniffles2") and "sv_vcf" not in missing_set)
+                or (tool_name == "bcftools-germline" and "germline_vcf" not in missing_set)
+                or (
+                    tool_name in ("lilac", "t1k-dna", "mhc-baf", "t1k-rna")
+                    and not ({"mhc_alleles", "mhc_allele_status"} & missing_set)
+                )
+                or (
+                    tool_name in ("piscem", "oarfish", "kallisto", "salmon")
+                    and "gene_expression_table" not in missing_set
+                )
             ):
-                continue
-            elif tool_name in ("piscem", "oarfish", "kallisto", "salmon") and "gene_expression_table" not in missing_set:
                 continue
 
             if tool_inputs_satisfied(spec, simulated) is None:
