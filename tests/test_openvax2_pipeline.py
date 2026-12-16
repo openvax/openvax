@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import ast
+import gzip
+import importlib.util
 import json
 import zlib
 from pathlib import Path
@@ -41,8 +43,10 @@ from openvax2 import (
     render_runplz_script,
     repair_wrapped_uris,
     rollup_gencode_quant_to_gene_tsv,
+    rollup_oarfish_gencode_to_gene_tsv,
     run_pipeline,
 )
+from openvax2.assemble import _prefer_t1k_genotype_files
 from openvax2.cli import main as cli_main
 
 
@@ -262,12 +266,19 @@ def test_render_runplz_script_valid_python_with_cram_cloud_sync_and_modern_tools
     script = render_runplz_script(plan)
     ast.parse(script)
     assert "gpu=None" in script
+    assert f"min_memory={plan.recommended_ram_gb}" in script
     assert "lh3/minibwa" in script
+    assert '"index", "-t"' in script and '"index", "-o"' not in script
+    assert "map -t" in script
     assert "piscem" in script and "piscem-infer" in script
+    assert '"quant", "-i", str(map_stem), "-l", "auto"' in script
+    assert 'id_col="target_name", tpm_col="tpm"' in script
     assert "oarfish" in script
     assert "aws\", \"s3\", \"sync\"" in script
     assert "awscli" in script and "gsutil" in script
     assert '"-T", str(ref_fa)' in script  # CRAM decoding support
+    assert "--wildcards" not in script  # portable tarfile extraction for LILAC
+    assert script.index("manifest_path.write_text(") < script.index('manifest["cloud_sync"] = sync_outputs_to_cloud(')
     assert script.index('if "minibwa" in stages:') < script.index("Prepare MHC + APM BAM slices")
 
     cmd = build_command("/tmp/openvax2_pipeline.py", staging_dir="/tmp/stage", backend="colab", runplz_bin="/bin/runplz")
@@ -317,10 +328,28 @@ def test_assemble_and_par_y_safe_gencode_rollup(tmp_path):
     assert "ENSG00000123456_PAR_Y\tG1Y\t58.000000" in rolled_text
 
     assembled = assemble_vaxrank_inputs(out_dir, sample="P1", cloud_output_uri="s3://results/P1")
-    for flag in ("--vcf", "--sv-vcf", "--germline-vcf", "--bam", "--mhc-alleles-file", "--gene-expression-table"):
-        assert flag in assembled.recommended_vaxrank_flags
+    flags = list(assembled.recommended_vaxrank_flags)
+    for flag in ("--vcf", "--germline-vcf", "--bam", "--fusions", "--mhc-alleles-file", "--gene-expression", "--reference-fallback"):
+        assert flag in flags
+    assert "--sv-vcf" not in flags
+    assert "--gene-expression-table" not in flags
+    vcf_values = [flags[i + 1] for i, tok in enumerate(flags) if tok == "--vcf"]
+    assert any(v.endswith("P1.mutect2.somatic_snv_indel.vcf.gz") for v in vcf_values)
+    assert any(v.endswith("P1.manta.somaticSV.vcf.gz") for v in vcf_values)
+    fusions_values = [flags[i + 1] for i, tok in enumerate(flags) if tok == "--fusions"]
+    assert len(fusions_values) == 1 and fusions_values[0].endswith("fusions.tsv")
+    fb_idx = flags.index("--reference-fallback")
+    assert flags[fb_idx + 1] == "always"
     assert assembled.cloud_output_uri == "s3://results/P1"
     assert assembled.fusions_path and assembled.fusions_path.endswith("fusions.tsv")
+    assert assembled.fusions_paths == (assembled.fusions_path,)
+
+    # Explicit reference_fallback override and validation
+    assembled_rna_alt = assemble_vaxrank_inputs(out_dir, sample="P1", reference_fallback="rna_alt")
+    fb_idx2 = assembled_rna_alt.recommended_vaxrank_flags.index("--reference-fallback")
+    assert assembled_rna_alt.recommended_vaxrank_flags[fb_idx2 + 1] == "rna_alt"
+    with pytest.raises(ValueError, match="reference_fallback"):
+        assemble_vaxrank_inputs(out_dir, sample="P1", reference_fallback="invalid")
 
 
 def test_cli_end_to_end_intake_and_cloud_dry_run(tmp_path, capsys):
@@ -368,3 +397,146 @@ def test_cli_end_to_end_intake_and_cloud_dry_run(tmp_path, capsys):
     plan = build_plan(PipelineInputs(sample="P1", rna_fastq_1="/data/r1.fq.gz"), output=str(tmp_path / "o"), tools=("piscem",))
     with pytest.raises(FileNotFoundError, match="requires `runplz`"):
         run_pipeline(plan, execute=True, runplz_bin="/nonexistent/runplz")
+
+
+def test_piscem_infer_quant_assembly_and_t1k_preference(tmp_path):
+    out_dir = tmp_path / "piscem_out"
+    (out_dir / "piscem").mkdir(parents=True)
+    (out_dir / "piscem" / "P1.quant").write_text(
+        "target_name\tlen\teelen\ttpm\tecount\n"
+        "ENST00000123456.1|ENSG00000123456.1|-|-|G1-201|G1|1000|\t1000\t800\t15.5\t100\n"
+        "ENST00000123458.2|ENSG00000123456.1|-|-|G1-202|G1|900|\t900\t700\t24.5\t150\n"
+        "ENST00000123457.1_PAR_Y|ENSG00000123456.1_PAR_Y|-|-|G1Y-201|G1Y|1000|\t1000\t800\t60.0\t400\n",
+        encoding="utf-8",
+    )
+    assembled = assemble_vaxrank_inputs(out_dir, sample="P1")
+    assert assembled.gene_expression_table_path is not None
+    gene_text = Path(assembled.gene_expression_table_path).read_text(encoding="utf-8")
+    assert "ENSG00000123456\tG1\t40.000000" in gene_text
+    assert "ENSG00000123456_PAR_Y\tG1Y\t60.000000" in gene_text
+    assert "--gene-expression" in assembled.recommended_vaxrank_flags
+    assert "--reference-fallback" not in assembled.recommended_vaxrank_flags  # no --bam + --vcf combo
+
+    # T1K genotype files take precedence over sibling *_expression.tsv in the same dir
+    t1k_dir_a = tmp_path / "t1k_a"
+    t1k_dir_b = tmp_path / "t1k_b"
+    kept = _prefer_t1k_genotype_files([
+        t1k_dir_a / "s_rna_expression.tsv",
+        t1k_dir_a / "s_rna_genotype.tsv",
+        t1k_dir_b / "s_rna_expression.tsv",
+    ])
+    assert kept == [t1k_dir_a / "s_rna_genotype.tsv", t1k_dir_b / "s_rna_expression.tsv"]
+
+
+def test_assemble_oarfish_normalizes_counts_to_tpm(tmp_path):
+    out_dir = tmp_path / "oar_out"
+    (out_dir / "oarfish").mkdir(parents=True)
+    quant_path = out_dir / "oarfish" / "P_ONT.quant"
+    quant_path.write_text(
+        "tname\tlen\tnum_reads\n"
+        "ENST00000123456.1|ENSG00000123456.1|-|-|G1-201|G1|1000|\t1000\t10.0\n"
+        "ENST00000123458.2|ENSG00000123456.1|-|-|G1-202|G1|900|\t900\t15.0\n"
+        "ENST00000123457.1_PAR_Y|ENSG00000123456.1_PAR_Y|-|-|G1Y-201|G1Y|1000|\t1000\t75.0\n",
+        encoding="utf-8",
+    )
+
+    direct = rollup_oarfish_gencode_to_gene_tsv(quant_path, tmp_path / "direct_oar.tsv")
+    direct_text = direct.read_text(encoding="utf-8")
+    assert "ENSG00000123456\tG1\t250000.000000" in direct_text
+    assert "ENSG00000123456_PAR_Y\tG1Y\t750000.000000" in direct_text
+
+    assembled = assemble_vaxrank_inputs(out_dir, sample="P_ONT")
+    assert assembled.gene_expression_table_path is not None
+    asm_text = Path(assembled.gene_expression_table_path).read_text(encoding="utf-8")
+    assert "ENSG00000123456\tG1\t250000.000000" in asm_text
+    assert "ENSG00000123456_PAR_Y\tG1Y\t750000.000000" in asm_text
+
+
+def test_intake_and_planner_existing_fusions_and_gtf_checks():
+    report = classify_clinical_uris([
+        "s3://b/sample/fusions.tsv",
+        "s3://b/sample/fusions.discarded.tsv",
+        "s3://b/sample/sample.purple.cnv.somatic.tsv",
+    ])
+    slots = report.slots_dict()
+    assert slots["existing_fusions"] == "s3://b/sample/fusions.tsv"
+    assert slots["existing_clonality_input"] == "s3://b/sample/sample.purple.cnv.somatic.tsv"
+    assert "s3://b/sample/fusions.discarded.tsv" in report.unclassified
+
+    # Supplying existing_fusions skips arriba in preset="openvax"
+    plan_with_fusions = build_plan(
+        PipelineInputs(
+            sample="P2",
+            tumor_dna_bam="/data/t.bam",
+            normal_dna_bam="/data/n.bam",
+            rna_fastq_1="/data/r1.fq.gz",
+            existing_fusions="/data/fusions.tsv",
+        ),
+        preset="openvax",
+    )
+    assert "arriba" not in plan_with_fusions.tool_names
+    assert "star" in plan_with_fusions.tool_names
+
+    # Human arriba without --annotation-gtf notes automatic human GTF download
+    plan_human_auto_gtf = build_plan(
+        PipelineInputs(sample="P3", rna_bam="/data/star.bam"),
+        tools=("arriba",),
+    )
+    assert any("auto-download matching human GENCODE/Ensembl GTF" in n for n in plan_human_auto_gtf.notes)
+
+    # Non-human arriba without --annotation-gtf fails fast at plan time
+    with pytest.raises(ValueError, match="--annotation-gtf"):
+        build_plan(
+            PipelineInputs(sample="DOG2", species="dog", rna_bam="/data/dog_rna.bam", reference_fasta="/refs/dog.fa"),
+            tools=("arriba",),
+        )
+
+
+def test_rendered_script_helpers_and_cram_rna_support(tmp_path, monkeypatch):
+    plan = build_plan(
+        PipelineInputs(
+            sample="P_HELP",
+            genome_build="GRCh38",
+            tumor_dna_bam="/data/t.bam",
+            existing_rna_bam="s3://bucket/rna.cram",
+            reference_fasta="/refs/ref.fa",
+        ),
+        output="s3://out-bucket/P_HELP",
+        tools=("t1k-dna", "t1k-rna", "piscem"),
+        backend="brev",
+    )
+    script_text = render_runplz_script(plan)
+    assert 'inputs.get("rna_bam") or inputs.get("existing_rna_bam")' in script_text
+    assert '"--reference", str(ref_fa)' in script_text
+    assert '"--fld-mean", "200", "--fld-sd", "30"' in script_text
+    assert "parse_t1k_alleles" in script_text
+    assert "'awscli'" in script_text
+
+    script_file = tmp_path / "rendered_pipeline.py"
+    script_file.write_text(script_text, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("rendered_pipeline_mod", script_file)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # Test parse_t1k_alleles extracts 2-field prefixes from T1K headerless genotype TSV
+    gt_tsv = tmp_path / "sample_genotype.tsv"
+    gt_tsv.write_text(
+        "HLA-A\t2\tHLA-A*01:01:01\t42.0\t30\tHLA-A*02:01:01:02\t38.0\t30\n"
+        "HLA-B\t1\tHLA-B*08:01:01\t25.0\t30\t.\t0\t0\n",
+        encoding="utf-8",
+    )
+    assert mod.parse_t1k_alleles(gt_tsv) == ["HLA-A*01:01", "HLA-A*02:01", "HLA-B*08:01"]
+
+    # Test ensure_annotation_gtf decompresses .gtf.gz cleanly for STAR/Arriba
+    gz_gtf = tmp_path / "genes.gtf.gz"
+    with gzip.open(gz_gtf, "wt", encoding="utf-8") as fh:
+        fh.write("chr1\ttest\texon\t1\t100\t.\t+\t.\tgene_id \"G1\";\n")
+    plain_gtf = mod.ensure_annotation_gtf("GRCh38", str(gz_gtf), tmp_path / "work", is_human=True)
+    assert plain_gtf is not None and plain_gtf.name == "genes.gtf"
+    assert "gene_id" in plain_gtf.read_text(encoding="utf-8")
+
+    # Test _resolve_remote_work_dir respects OPENVAX2_WORK_DIR override
+    custom_work = tmp_path / "custom_work"
+    monkeypatch.setenv("OPENVAX2_WORK_DIR", str(custom_work))
+    assert mod._resolve_remote_work_dir() == custom_work

@@ -84,6 +84,85 @@ def rollup_gencode_quant_to_gene_tsv(
     return out
 
 
+def rollup_oarfish_gencode_to_gene_tsv(
+    quant_path: str | Path,
+    out_tsv: str | Path,
+    *,
+    id_col: str = "tname",
+    reads_col: str = "num_reads",
+) -> Path:
+    """Pure-Python ``_PAR_Y``-safe GENCODE roll-up converting oarfish long-read
+    transcript counts (``tname``, ``num_reads``) into linear gene TPM."""
+    qpath = Path(quant_path)
+    gene_reads: dict[tuple[str, str], float] = defaultdict(float)
+    total_reads = 0.0
+    unmapped = 0
+    unmapped_reads = 0.0
+    with open(qpath, encoding="utf-8") as fh:
+        for row in csv.DictReader(fh, delimiter="\t"):
+            raw_id = (row.get(id_col) or "").strip()
+            raw_v = row.get(reads_col)
+            if not raw_id or raw_v is None:
+                continue
+            try:
+                reads = float(raw_v)
+            except ValueError:
+                continue
+            if reads < 0:
+                continue
+            parts = raw_id.split("|")
+            if len(parts) >= 2 and _GENCODE_TX_RE.match(parts[0]) and _GENCODE_GENE_RE.match(parts[1]):
+                gid = normalize_ensembl_id(parts[1])
+                sym = parts[5].strip().upper() if len(parts) > 5 and parts[5].strip() not in ("", "-") else ""
+                gene_reads[(gid, sym)] += reads
+                total_reads += reads
+            else:
+                unmapped += 1
+                unmapped_reads += reads
+    if unmapped > 0:
+        raise ValueError(
+            f"Could not roll up {unmapped} non-GENCODE transcript(s) ({unmapped_reads:.4g} reads) "
+            f"in {qpath.name} without a reference transcriptome FASTA or pyensembl genome."
+        )
+    if not gene_reads:
+        raise ValueError(f"No mapped transcripts found in {qpath}")
+    scale = (1_000_000.0 / total_reads) if total_reads > 0 else 0.0
+    out = Path(out_tsv)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with open(out, "w", encoding="utf-8", newline="") as oh:
+        writer = csv.writer(oh, delimiter="\t")
+        writer.writerow(["gene_id", "gene_symbol", "tpm"])
+        for (gid, sym), r_val in sorted(gene_reads.items()):
+            writer.writerow([gid, sym, f"{r_val * scale:.6f}"])
+    return out
+
+
+def _detect_quant_columns(quant_path: Path, default_id: str, default_tpm: str) -> tuple[str, str]:
+    """Detect transcript ID and TPM column names from a TSV header."""
+    try:
+        with open(quant_path, encoding="utf-8") as fh:
+            header = fh.readline().strip().split("\t")
+    except OSError:
+        return default_id, default_tpm
+    if "target_name" in header and "tpm" in header:
+        return "target_name", "tpm"
+    if "Name" in header and "TPM" in header:
+        return "Name", "TPM"
+    if "target_id" in header and "tpm" in header:
+        return "target_id", "tpm"
+    return default_id, default_tpm
+
+
+def _prefer_t1k_genotype_files(paths: list[Path]) -> list[Path]:
+    """Prefer ``*_genotype.tsv`` over sibling ``*_expression.tsv`` in the same directory."""
+    dirs_with_genotype = {p.parent for p in paths if p.name.lower().endswith("_genotype.tsv")}
+    return [
+        p
+        for p in paths
+        if p.name.lower().endswith("_genotype.tsv") or p.parent not in dirs_with_genotype
+    ]
+
+
 @dataclass(frozen=True)
 class AssembledVaxrankInputs:
     """Canonical Vaxrank-ready inputs assembled from ``openvax2`` outputs."""
@@ -97,6 +176,7 @@ class AssembledVaxrankInputs:
     germline_vcf_path: str | None = None
     rna_bam_path: str | None = None
     fusions_path: str | None = None
+    fusions_paths: tuple[str, ...] = field(default_factory=tuple)
     clonality_input_path: str | None = None
     tumor_purity: float | None = None
     mhc_alleles_path: str | None = None
@@ -114,6 +194,7 @@ class AssembledVaxrankInputs:
             **asdict(self),
             "mhc_alleles": list(self.mhc_alleles),
             "vcf_paths": list(self.vcf_paths),
+            "fusions_paths": list(self.fusions_paths),
             "recommended_vaxrank_flags": list(self.recommended_vaxrank_flags),
             "warnings": list(self.warnings),
         }
@@ -164,7 +245,7 @@ def discover_outputs(output_dir: str | Path) -> dict[str, list[Path]]:
             found["mhc_baf"].append(path)
         elif name_l in ("gene_expression.tsv", "gene_expression.csv"):
             found["gene_expression"].append(path)
-        elif name_l == "quant.sf" and "piscem" in rel_l:
+        elif (name_l.endswith(".quant") or name_l == "quant.sf") and "piscem" in rel_l:
             found["piscem"].append(path)
         elif name_l.endswith(".quant") and "oarfish" in rel_l:
             found["oarfish"].append(path)
@@ -213,14 +294,24 @@ def assemble_vaxrank_inputs(
     sample: str = "patient",
     cloud_output_uri: str | None = None,
     tumor_purity: float | None = None,
+    reference_fallback: str | None = None,
     genome=None,
 ) -> AssembledVaxrankInputs:
     """Assemble ``openvax2`` tool outputs into canonical Vaxrank-ready inputs & flags.
 
-    When ``vaxrank`` is installed, uses Vaxrank's canonical ``mhcgnomes``-backed
-    LILAC/T1K/LOHHLA/arcasHLA bundle merger and transcript-to-gene TPM roll-up;
-    otherwise falls back cleanly to pure-Python assembly.
+    Emits Vaxrank v3.130+ harmonized CLI flags (repeatable ``--vcf`` for both
+    small variants and structural variants, repeatable ``--fusions``,
+    ``--gene-expression``, and ``--reference-fallback`` when pairing ``--bam``
+    with ``--gene-expression``). When ``vaxrank`` is installed, uses Vaxrank's
+    canonical ``mhcgnomes``-backed LILAC/T1K/LOHHLA/arcasHLA bundle merger and
+    transcript-to-gene TPM roll-up; otherwise falls back cleanly to pure-Python
+    assembly.
     """
+    if reference_fallback is not None and reference_fallback not in ("never", "rna_alt", "always"):
+        raise ValueError(
+            f"reference_fallback must be one of 'never', 'rna_alt', 'always'; got {reference_fallback!r}"
+        )
+
     root = Path(output_dir).expanduser().resolve()
     discovered = discover_outputs(root)
     warnings_list: list[str] = []
@@ -242,7 +333,8 @@ def assemble_vaxrank_inputs(
         for p in discovered["lohhla"]:
             merged_bundle = merge_mhc_allele_status_bundles(merged_bundle, load_mhc_status_from_tool(p, "lohhla", tumor_purity=tumor_purity))
         if merged_bundle is None and discovered["t1k_dna"]:
-            dna_paths = sorted(discovered["t1k_dna"], key=lambda p: (0 if "tumor" in p.name.lower() else 1, p.name))
+            dna_candidates = _prefer_t1k_genotype_files(discovered["t1k_dna"])
+            dna_paths = sorted(dna_candidates, key=lambda p: (0 if "tumor" in p.name.lower() else 1, p.name))
             t1k_dna = load_mhc_status_from_tool(dna_paths[0], "t1k")
             merged_bundle = MHCAlleleStatusBundle(
                 alleles=tuple(
@@ -251,7 +343,7 @@ def assemble_vaxrank_inputs(
                 ),
                 source_path=t1k_dna.source_path,
             )
-        for p in discovered["t1k_rna"]:
+        for p in _prefer_t1k_genotype_files(discovered["t1k_rna"]):
             merged_bundle = merge_mhc_allele_status_bundles(merged_bundle, load_mhc_status_from_tool(p, "t1k", tumor_purity=tumor_purity))
         for p in discovered["arcashla"]:
             merged_bundle = merge_mhc_allele_status_bundles(merged_bundle, load_mhc_status_from_tool(p, "arcashla", tumor_purity=tumor_purity))
@@ -275,57 +367,104 @@ def assemble_vaxrank_inputs(
     if discovered["gene_expression"]:
         gene_expr_path = discovered["gene_expression"][0]
     else:
-        raw_quant_info: tuple[Path, str, str] | None = None
+        target_tsv = root / "gene_expression.tsv"
         if discovered["piscem"]:
-            raw_quant_info = (discovered["piscem"][0], "Name", "TPM")
+            piscem_sorted = sorted(
+                discovered["piscem"],
+                key=lambda p: (0 if p.name.lower().endswith(".quant") else 1, p.name),
+            )
+            qpath = piscem_sorted[0]
+            id_col, tpm_col = _detect_quant_columns(qpath, "target_name", "tpm")
+            raw_quant_info: tuple[Path, str, str] | None = (qpath, id_col, tpm_col)
+            is_oarfish_counts = False
         elif discovered["oarfish"]:
             raw_quant_info = (discovered["oarfish"][0], "tname", "num_reads")
+            is_oarfish_counts = True
         elif discovered["kallisto"]:
             raw_quant_info = (discovered["kallisto"][0], "target_id", "tpm")
+            is_oarfish_counts = False
         elif discovered["salmon"]:
             raw_quant_info = (discovered["salmon"][0], "Name", "TPM")
+            is_oarfish_counts = False
+        else:
+            raw_quant_info = None
+            is_oarfish_counts = False
 
         if raw_quant_info is not None:
             qpath, id_col, tpm_col = raw_quant_info
-            target_tsv = root / "gene_expression.tsv"
-            try:
-                proxy_mod = importlib.import_module("vaxrank.proxy_expression")
-                rollup_fn = getattr(proxy_mod, "rollup_transcript_tpm_to_gene", None)
-                if callable(rollup_fn):
-                    gene_expr_path = Path(str(rollup_fn(qpath, target_tsv, genome=genome)))
-                else:
-                    gene_expr_path = rollup_gencode_quant_to_gene_tsv(qpath, target_tsv, id_col=id_col, tpm_col=tpm_col)
-            except ImportError:
+            if is_oarfish_counts:
                 try:
-                    gene_expr_path = rollup_gencode_quant_to_gene_tsv(qpath, target_tsv, id_col=id_col, tpm_col=tpm_col)
+                    gene_expr_path = rollup_oarfish_gencode_to_gene_tsv(
+                        qpath,
+                        target_tsv,
+                        id_col=id_col,
+                        reads_col=tpm_col,
+                    )
                 except (OSError, ValueError) as exc:
                     warnings_list.append(f"Could not roll up {qpath.name} to gene TPM: {exc}")
-            except (OSError, ValueError) as exc:
-                warnings_list.append(f"Could not roll up {qpath.name} to gene TPM: {exc}")
+            else:
+                try:
+                    proxy_mod = importlib.import_module("vaxrank.proxy_expression")
+                    rollup_fn = getattr(proxy_mod, "rollup_transcript_tpm_to_gene", None)
+                    if callable(rollup_fn):
+                        gene_expr_path = Path(
+                            str(
+                                rollup_fn(
+                                    qpath,
+                                    target_tsv,
+                                    genome=genome,
+                                    id_column=id_col,
+                                    value_column=tpm_col,
+                                )
+                            )
+                        )
+                    else:
+                        gene_expr_path = rollup_gencode_quant_to_gene_tsv(
+                            qpath, target_tsv, id_col=id_col, tpm_col=tpm_col
+                        )
+                except ImportError:
+                    try:
+                        gene_expr_path = rollup_gencode_quant_to_gene_tsv(
+                            qpath, target_tsv, id_col=id_col, tpm_col=tpm_col
+                        )
+                    except (OSError, ValueError) as exc:
+                        warnings_list.append(f"Could not roll up {qpath.name} to gene TPM: {exc}")
+                except (OSError, ValueError) as exc:
+                    warnings_list.append(f"Could not roll up {qpath.name} to gene TPM: {exc}")
 
     vcf_paths = tuple(str(p) for p in discovered["somatic_vcf"])
-    sv_vcf_path = str(discovered["sv_vcf"][0]) if discovered["sv_vcf"] else None
+    sv_vcf_paths = tuple(str(p) for p in discovered["sv_vcf"])
+    sv_vcf_path = sv_vcf_paths[0] if sv_vcf_paths else None
     germline_vcf_path = str(discovered["germline_vcf"][0]) if discovered["germline_vcf"] else None
     rna_bam_path = str(discovered["rna_bam"][0]) if discovered["rna_bam"] else None
-    fusions_path = str(discovered["fusions"][0]) if discovered["fusions"] else None
+    fusions_paths = tuple(str(p) for p in discovered["fusions"])
+    fusions_path = fusions_paths[0] if fusions_paths else None
     clonality_path = str(discovered["clonality"][0]) if discovered["clonality"] else None
     mhc_baf_path = str(discovered["mhc_baf"][0]) if discovered["mhc_baf"] else None
 
     flags: list[str] = []
-    for vp in vcf_paths:
-        flags.extend(["--vcf", vp])
-    if sv_vcf_path:
-        flags.extend(["--sv-vcf", sv_vcf_path])
+    emitted_vcfs: list[str] = []
+    for vp in (*vcf_paths, *sv_vcf_paths):
+        if vp not in emitted_vcfs:
+            emitted_vcfs.append(vp)
+            flags.extend(["--vcf", vp])
     if germline_vcf_path:
         flags.extend(["--germline-vcf", germline_vcf_path])
     if rna_bam_path:
         flags.extend(["--bam", rna_bam_path])
+    for fp in fusions_paths:
+        flags.extend(["--fusions", fp])
     if mhc_alleles_path is not None:
         flags.extend(["--mhc-alleles-file", str(mhc_alleles_path)])
     if mhc_status_path is not None:
         flags.extend(["--mhc-allele-status", str(mhc_status_path)])
     if gene_expr_path is not None:
-        flags.extend(["--gene-expression-table", str(gene_expr_path)])
+        flags.extend(["--gene-expression", str(gene_expr_path)])
+    effective_fallback = reference_fallback
+    if effective_fallback is None and gene_expr_path is not None and rna_bam_path is not None and emitted_vcfs:
+        effective_fallback = "always"
+    if effective_fallback is not None:
+        flags.extend(["--reference-fallback", effective_fallback])
     if clonality_path:
         flags.extend(["--clonality-input", clonality_path])
     if tumor_purity is not None:
@@ -342,6 +481,7 @@ def assemble_vaxrank_inputs(
         germline_vcf_path=germline_vcf_path,
         rna_bam_path=rna_bam_path,
         fusions_path=fusions_path,
+        fusions_paths=fusions_paths,
         clonality_input_path=clonality_path,
         tumor_purity=tumor_purity,
         mhc_alleles_path=str(mhc_alleles_path) if mhc_alleles_path else None,

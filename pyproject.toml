@@ -29,6 +29,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Bio-Informatics",
 ]
 dependencies = []
@@ -37,7 +38,7 @@ dependencies = []
 pdf = ["pypdf>=4.0"]
 cloud = ["boto3>=1.34", "google-cloud-storage>=2.14"]
 vaxrank = ["vaxrank>=3.119.1"]
-dev = ["pytest>=8.0", "ruff>=0.8", "ty>=0.0.1a1"]
+dev = ["packaging>=24.0", "pytest>=8.0", "ruff>=0.8", "ty>=0.0.1a1"]
 
 [project.scripts]
 openvax2 = "openvax2.cli:main"

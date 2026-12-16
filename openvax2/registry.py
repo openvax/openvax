@@ -68,6 +68,9 @@ TOOL_RESOURCE_URLS: dict[str, str] = {
     "sratoolkit_tar": "https://ftp-trace.ncbi.nlm.nih.gov/sra/sdk/current/sratoolkit.current-ubuntu64.tar.gz",
     "ensembl_human_cdna_grch38": "https://ftp.ensembl.org/pub/release-112/fasta/homo_sapiens/cdna/Homo_sapiens.GRCh38.cdna.all.fa.gz",
     "ensembl_human_cdna_grch37": "https://ftp.ensembl.org/pub/grch37/release-112/fasta/homo_sapiens/cdna/Homo_sapiens.GRCh37.cdna.all.fa.gz",
+    # GRCh38 GENCODE uses chr-prefixed contigs (matching grch38_fasta); GRCh37 Ensembl 87 uses unprefixed contigs (matching grch37_fasta).
+    "gencode_human_gtf_grch38": "http://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_46/gencode.v46.primary_assembly.annotation.gtf.gz",
+    "ensembl_human_gtf_grch37": "https://ftp.ensembl.org/pub/grch37/release-87/gtf/homo_sapiens/Homo_sapiens.GRCh37.87.gtf.gz",
 }
 
 
@@ -214,7 +217,7 @@ TOOLS: dict[str, ToolSpec] = {
         default_in_auto=True,
         execution_order=16,
         recommended_ram_gb=16,
-        summary="Somatic structural variant + large indel calling (somaticSV.vcf.gz, BAM/CRAM) feeding Vaxrank SV-RNA -> --sv-vcf.",
+        summary="Somatic structural variant + large indel calling (somaticSV.vcf.gz, BAM/CRAM) feeding Vaxrank SV-RNA -> repeatable --vcf.",
         upstream_url="https://github.com/Illumina/manta",
     ),
     "delly": ToolSpec(
@@ -229,7 +232,7 @@ TOOLS: dict[str, ToolSpec] = {
         default_in_auto=False,
         execution_order=17,
         recommended_ram_gb=16,
-        summary="Paired short-read somatic structural variant calling (DEL/DUP/INV/BND) -> --sv-vcf.",
+        summary="Paired short-read somatic structural variant calling (DEL/DUP/INV/BND) -> repeatable --vcf.",
         upstream_url="https://github.com/dellytools/delly",
     ),
     "sniffles2": ToolSpec(
@@ -244,7 +247,7 @@ TOOLS: dict[str, ToolSpec] = {
         default_in_auto=False,
         execution_order=18,
         recommended_ram_gb=16,
-        summary="Long-read (ONT/PacBio) somatic structural variant calling (paired tumor/normal subtraction) -> --sv-vcf.",
+        summary="Long-read (ONT/PacBio) somatic structural variant calling (paired tumor/normal subtraction) -> repeatable --vcf.",
         upstream_url="https://github.com/fritzsedlazeck/Sniffles",
     ),
     # --- 5. Purity / Ploidy / CN / Clonality ---
@@ -362,7 +365,7 @@ TOOLS: dict[str, ToolSpec] = {
         default_in_auto=True,
         execution_order=34,
         recommended_ram_gb=16,
-        summary="Fast RNA gene-fusion detection directly on STAR chimeric BAM -> fusions.tsv.",
+        summary="Fast RNA gene-fusion detection directly on STAR chimeric BAM -> fusions.tsv (--fusions).",
         upstream_url="https://github.com/suhrig/arriba",
     ),
     "star-fusion": ToolSpec(
@@ -376,7 +379,7 @@ TOOLS: dict[str, ToolSpec] = {
         default_in_auto=False,
         execution_order=35,
         recommended_ram_gb=36,
-        summary="CTAT STAR-Fusion chimeric junction calling from bulk RNA-seq FASTQs.",
+        summary="CTAT STAR-Fusion chimeric junction calling from bulk RNA-seq FASTQs -> --fusions.",
         upstream_url="https://github.com/STAR-Fusion/STAR-Fusion",
     ),
     # --- 8. Allele-Specific MHC RNA & APM Expression ---
@@ -448,7 +451,7 @@ TOOLS: dict[str, ToolSpec] = {
         default_in_auto=False,
         execution_order=42,
         recommended_ram_gb=8,
-        summary="Fast CPU pseudoalignment rolled up to linear gene_expression.tsv -> --gene-expression-table.",
+        summary="Fast CPU pseudoalignment rolled up to linear gene_expression.tsv -> --gene-expression.",
         upstream_url="https://pachterlab.github.io/kallisto/",
     ),
     "salmon": ToolSpec(
@@ -462,7 +465,7 @@ TOOLS: dict[str, ToolSpec] = {
         default_in_auto=False,
         execution_order=45,
         recommended_ram_gb=12,
-        summary="Selective-alignment transcript quantification rolled up to linear gene_expression.tsv -> --gene-expression-table.",
+        summary="Selective-alignment transcript quantification rolled up to linear gene_expression.tsv -> --gene-expression.",
         upstream_url="https://combine-lab.github.io/salmon/",
     ),
 }

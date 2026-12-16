@@ -91,6 +91,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--existing-sv-vcf", default=None)
     p_run.add_argument("--existing-germline-vcf", default=None)
     p_run.add_argument("--existing-rna-bam", default=None)
+    p_run.add_argument("--existing-fusions", default=None)
     p_run.add_argument("--existing-mhc-alleles", default=None)
     p_run.add_argument("--existing-mhc-status", default=None)
     p_run.add_argument("--existing-gene-expression", default=None)
@@ -112,6 +113,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_asm.add_argument("output_dir", help="Local directory containing completed tool outputs.")
     p_asm.add_argument("--sample", default="patient")
     p_asm.add_argument("--tumor-purity", type=float, default=None)
+    p_asm.add_argument(
+        "--reference-fallback",
+        default=None,
+        choices=("never", "rna_alt", "always"),
+        help="Explicit --reference-fallback policy emitted for Vaxrank (default: 'always' when pairing --bam with --gene-expression).",
+    )
     p_asm.add_argument("--json", dest="output_json", action="store_true")
     return parser
 
@@ -172,7 +179,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "assemble":
-        assembled = assemble_vaxrank_inputs(args.output_dir, sample=args.sample, tumor_purity=args.tumor_purity)
+        assembled = assemble_vaxrank_inputs(
+            args.output_dir,
+            sample=args.sample,
+            tumor_purity=args.tumor_purity,
+            reference_fallback=args.reference_fallback,
+        )
         if args.output_json:
             print(json.dumps(assembled.to_dict(), indent=2))
         else:
@@ -194,7 +206,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "normal_dna_fastq_1", "normal_dna_fastq_2", "tumor_dna_bam", "normal_dna_bam",
             "rna_fastq_1", "rna_fastq_2", "rna_sra_url", "rna_bam", "reference_fasta",
             "transcriptome_fasta", "annotation_gtf", "star_index", "existing_vcf",
-            "existing_sv_vcf", "existing_germline_vcf", "existing_rna_bam",
+            "existing_sv_vcf", "existing_germline_vcf", "existing_rna_bam", "existing_fusions",
             "existing_mhc_status", "existing_gene_expression", "existing_clonality_input",
             "tumor_purity",
         )
