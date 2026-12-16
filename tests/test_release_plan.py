@@ -19,13 +19,20 @@ class ReleasePlanTests(unittest.TestCase):
                 "schema_version": 1, "packages": packages,
             }))
 
-    def package(self, name, version):
-        directory = self.root / "packages" / name
+    def package(self, name, version, *, project_name=None, path_name=None, version_file=None):
+        directory = self.root / "packages" / (path_name or name)
         directory.mkdir(parents=True, exist_ok=True)
-        (directory / "pyproject.toml").write_text(
-            f'[project]\nname = "{name}"\nversion = "{version}"\n'
-        )
-        return {"name": name, "path": f"packages/{name}"}
+        declared_name = project_name or name
+        if version_file is None:
+            pyproject = f'[project]\nname = "{declared_name}"\nversion = "{version}"\n'
+        else:
+            pyproject = f'[project]\nname = "{declared_name}"\ndynamic = ["version"]\n'
+            (directory / version_file).write_text(f'__version__ = "{version}"\n')
+        (directory / "pyproject.toml").write_text(pyproject)
+        entry = {"name": name, "path": f"packages/{path_name or name}"}
+        if version_file is not None:
+            entry["version_file"] = version_file
+        return entry
 
     def test_empty_registry_does_nothing(self):
         self.write([], {})
@@ -107,11 +114,40 @@ class ReleasePlanTests(unittest.TestCase):
             plan(self.root)
 
     def test_source_name_mismatch_rejected(self):
-        entry = self.package("example", "1.0")
-        entry["name"] = "wrong"
-        self.write([entry], {"wrong": "1.0"})
-        with self.assertRaisesRegex(ValueError, "does not match"):
-            plan(self.root)
+        for version_file in (None, "version.py"):
+            with self.subTest(version_file=version_file):
+                entry = self.package(
+                    "demo",
+                    "2.0",
+                    project_name="other",
+                    path_name=f"other_{'dyn' if version_file else 'static'}",
+                    version_file=version_file,
+                )
+                self.write([entry], {"demo": "1.0"})
+                with self.assertRaisesRegex(ValueError, "does not match"):
+                    plan(self.root)
+
+    def test_equivalent_normalized_project_names_accepted(self):
+        for version_file, path_name in [(None, "norm_static"), ("version.py", "norm_dyn")]:
+            with self.subTest(version_file=version_file):
+                entry = self.package(
+                    "my-demo",
+                    "2.0",
+                    project_name="My_Demo",
+                    path_name=path_name,
+                    version_file=version_file,
+                )
+                self.write([entry], {"My.Demo": "1.0"})
+                result = plan(self.root)
+                self.assertEqual(
+                    result["publish"],
+                    [{
+                        "name": "my-demo",
+                        "path": f"packages/{path_name}",
+                        "version": "2.0",
+                        "previous_version": "1.0",
+                    }],
+                )
 
     def test_removal_requires_explicit_reconciliation(self):
         self.write([], {"example": "1.0"})

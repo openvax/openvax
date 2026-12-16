@@ -47,11 +47,11 @@ def stable_version(value):
 
 def package_version(root, entry, name):
     package = contained_path(root, entry["path"])
+    metadata = tomllib.loads((package / "pyproject.toml").read_text())["project"]
+    if canonicalize_name(metadata["name"], validate=True) != name:
+        raise ValueError(f"Project name does not match registry: {name}")
     source = entry.get("version_file")
     if source is None:
-        metadata = tomllib.loads((package / "pyproject.toml").read_text())["project"]
-        if canonicalize_name(metadata["name"], validate=True) != name:
-            raise ValueError(f"Project name does not match registry: {name}")
         return stable_version(metadata["version"])
     source = contained_path(package, source)
     variable = entry.get("version_variable", "__version__")
