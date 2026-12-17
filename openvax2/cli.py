@@ -25,6 +25,12 @@ from collections.abc import Sequence
 from .assemble import assemble_vaxrank_inputs
 from .intake import intake_from_sources
 from .planner import PipelineInputs, build_plan
+from .purity import (
+    VALID_CONFLICT_POLICIES,
+    detect_purity_conflicts,
+    load_purity_evidence_record,
+    select_purity_for_dna_ccf,
+)
 from .registry import PRESETS, VALID_BACKENDS, list_presets, list_tools
 from .runner import run_pipeline
 from .version import __version__
@@ -113,6 +119,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_asm.add_argument("output_dir", help="Local directory containing completed tool outputs.")
     p_asm.add_argument("--sample", default="patient")
     p_asm.add_argument("--tumor-purity", type=float, default=None)
+    p_asm.add_argument("--purity-aliquot-id", default=None, help="Target aliquot ID when selecting from purity_evidence.json.")
+    p_asm.add_argument(
+        "--allow-rna-purity-proxy",
+        action="store_true",
+        help="Explicitly allow falling back to an RNA-derived purity proxy when no matched DNA purity exists.",
+    )
     p_asm.add_argument(
         "--reference-fallback",
         default=None,
@@ -120,6 +132,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="Explicit --reference-fallback policy emitted for Vaxrank (default: 'always' when pairing --bam with --gene-expression).",
     )
     p_asm.add_argument("--json", dest="output_json", action="store_true")
+
+    # purity
+    p_pur = sub.add_parser("purity", help="Inspect or resolve shared specimen/aliquot tumor purity evidence records.")
+    pur_sub = p_pur.add_subparsers(dest="purity_command", metavar="ACTION")
+
+    p_pur_ins = pur_sub.add_parser("inspect", help="Validate and summarize a purity_evidence.v1 JSON record.")
+    p_pur_ins.add_argument("record_path", help="Path to a purity_evidence.v1 JSON file.")
+    p_pur_ins.add_argument("--json", dest="output_json", action="store_true")
+
+    p_pur_sel = pur_sub.add_parser("select", help="Select a purity input for DNA CCF estimation from a purity evidence record.")
+    p_pur_sel.add_argument("record_path", help="Path to a purity_evidence.v1 JSON file.")
+    p_pur_sel.add_argument("--aliquot-id", default=None, help="Target DNA aliquot identifier.")
+    p_pur_sel.add_argument("--fraction", default=None, help="Target aliquot enrichment/fraction label.")
+    p_pur_sel.add_argument("--timepoint", default=None, help="Target collection timepoint.")
+    p_pur_sel.add_argument("--region", default=None, help="Target anatomic region.")
+    p_pur_sel.add_argument("--allow-rna-proxy", action="store_true", help="Explicitly opt into RNA-derived purity proxy fallback.")
+    p_pur_sel.add_argument("--rna-proxy-reason", default=None, help="Audit reason recorded when opting into RNA proxy fallback.")
+    p_pur_sel.add_argument("--allow-unmatched-dna-aliquot", action="store_true")
+    p_pur_sel.add_argument("--conflict-policy", default="fail_ambiguous", choices=list(VALID_CONFLICT_POLICIES))
+    p_pur_sel.add_argument("--include-ccf-sensitivity", action="store_true")
+    p_pur_sel.add_argument("--vaf", type=float, action="append", default=None, help="Variant VAF(s) for CCF sensitivity evaluation.")
+    p_pur_sel.add_argument("--json", dest="output_json", action="store_true")
     return parser
 
 
@@ -183,6 +217,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.output_dir,
             sample=args.sample,
             tumor_purity=args.tumor_purity,
+            purity_aliquot_id=args.purity_aliquot_id,
+            allow_rna_purity_proxy=args.allow_rna_purity_proxy,
             reference_fallback=args.reference_fallback,
         )
         if args.output_json:
@@ -194,6 +230,83 @@ def main(argv: Sequence[str] | None = None) -> int:
             for w in assembled.warnings:
                 print(f"  Warning: {w}", file=sys.stderr)
         return 0
+
+    if args.command == "purity":
+        if not args.purity_command:
+            parser.parse_args(["purity", "--help"])
+            return 0
+        try:
+            record = load_purity_evidence_record(args.record_path)
+        except (OSError, ValueError) as exc:
+            print(f"openvax2: error: {exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
+
+        if args.purity_command == "inspect":
+            conflicts = detect_purity_conflicts(record.estimates)
+            if args.output_json:
+                payload = record.to_dict()
+                payload["detected_conflicts"] = [c.to_dict() for c in conflicts]
+                print(json.dumps(payload, indent=2))
+            else:
+                print(f"Purity evidence record ({record.schema}) for specimen={record.specimen_id}:")
+                for est in record.estimates:
+                    pt_s = f"{est.point_estimate:.3f}" if est.point_estimate is not None else "missing"
+                    iv_s = (
+                        f"[{est.uncertainty.lower:.3f}, {est.uncertainty.upper:.3f}] ({est.uncertainty.interval_type})"
+                        if est.uncertainty.status == "interval"
+                        and est.uncertainty.lower is not None
+                        and est.uncertainty.upper is not None
+                        else est.uncertainty.status
+                    )
+                    print(
+                        f"  - {est.estimate_id}: assay={est.assay} aliquot={est.specimen.aliquot_id or '-'} "
+                        f"fraction={est.specimen.fraction or '-'} quantity={est.quantity} "
+                        f"value={pt_s} uncertainty={iv_s} qc={est.qc.status}"
+                    )
+                for c in conflicts:
+                    print(f"  Conflict [{c.kind}]: {c.summary}")
+            return 0
+
+        if args.purity_command == "select":
+            vafs = tuple(args.vaf) if args.vaf else (0.10, 0.25, 0.40)
+            selection = select_purity_for_dna_ccf(
+                record,
+                target_aliquot_id=args.aliquot_id,
+                target_fraction=args.fraction,
+                target_timepoint=args.timepoint,
+                target_region=args.region,
+                allow_rna_proxy=args.allow_rna_proxy,
+                rna_proxy_requested_reason=args.rna_proxy_reason,
+                allow_unmatched_dna_aliquot=args.allow_unmatched_dna_aliquot,
+                conflict_policy=args.conflict_policy,
+                include_ccf_sensitivity=args.include_ccf_sensitivity,
+                vafs=vafs,
+            )
+            if args.output_json:
+                print(json.dumps(selection.to_dict(), indent=2))
+            else:
+                print(f"Purity selection for specimen={selection.specimen_id}: status={selection.status}")
+                if selection.selected is not None and selection.selected_purity is not None:
+                    print(
+                        f"  Selected: {selection.selected.estimate_id} "
+                        f"({selection.selected.quantity}={selection.selected_purity:.3f}, "
+                        f"units={selection.selected.units}, modality={selection.vaxrank_purity_modality})"
+                    )
+                if selection.ccf_sensitivity is not None:
+                    sens = selection.ccf_sensitivity
+                    print(
+                        f"  CCF sensitivity over purity [{sens.lower_purity:.3f}, {sens.upper_purity:.3f}] "
+                        f"({sens.interval_type or sens.interval_source}, calibrated_ci={sens.is_calibrated_ci}):"
+                    )
+                    for prof in sens.profiles:
+                        print(
+                            f"    VAF={prof.vaf:.2f} -> CCF={prof.ccf_at_point:.3f} "
+                            f"(range {prof.ccf_min:.3f}..{prof.ccf_max:.3f}, span={prof.ccf_span:.3f}, "
+                            f"label_changes={prof.clonality_label_changes})"
+                        )
+                for w in selection.warnings:
+                    print(f"  Warning: {w}", file=sys.stderr)
+            return 0
 
     if args.command == "run":
         merged_kwargs: dict = {}
