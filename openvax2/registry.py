@@ -26,8 +26,58 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-VALID_BACKENDS = ("colab", "brev", "gcp", "aws", "modal", "ssh", "local")
+VALID_BACKENDS = ("colab", "brev", "gcp", "aws", "modal", "slurm", "ssh", "local")
 VALID_GENOME_BUILDS = ("GRCh37", "GRCh38")
+
+# Pinned container images per curated tool for multi-container runplz (Slurm/Apptainer,
+# Modal, GCP, local Docker). Reuses proven pirl-unc/nexus and upstream vendor images
+# rather than cramming incompatible toolchains into one monolithic Ubuntu container.
+TOOL_CONTAINER_IMAGES: dict[str, str] = {
+    "chopper": "ubuntu:22.04",
+    "cramino": "ubuntu:22.04",
+    "minibwa": "ubuntu:22.04",
+    "bwa-mem2": "ajslee/bwamem2:2.3",
+    "minimap2": "ajslee/minimap2:2.31",
+    "mutect2": "ajslee/gatk4:4.4.0.0",
+    "strelka2": "ajslee/strelka2:2.9.10",
+    "deepsomatic": "google/deepsomatic:1.8.0",
+    "clairs": "hkubal/clairs:v0.3.0",
+    "parabricks": "nvcr.io/nvidia/clara/clara-parabricks:4.4.0-1",
+    "bcftools-germline": "ajslee/samtools:1.18",
+    "manta": "ajslee/manta:1.6.0",
+    "delly": "ajslee/delly2:1.2.6",
+    "severus": "ajslee/severus:1.1",
+    "savana": "ajslee/savana:1.3.8",
+    "nanomonsv": "friend1ws/nanomonsv:v0.8.0",
+    "sniffles2": "ajslee/sniffles2:2.3.3",
+    "hifiasm": "ajslee/hifiasm:0.25.0-r726",
+    "minisv": "ubuntu:22.04",
+    "hiphase": "ajslee/hiphase:1.6.0",
+    "longphase": "ajslee/longphase:2.0.1",
+    "facets": "ubuntu:22.04",
+    "sequenza": "ajslee/sequenza:3.0.0",
+    "purple": "ubuntu:22.04",
+    "lilac": "ubuntu:22.04",
+    "t1k-dna": "ubuntu:22.04",
+    "mhc-baf": "ubuntu:22.04",
+    "lohhla": "ubuntu:22.04",
+    "star": "ajslee/star:2.7.11b",
+    "arriba": "ajslee/arriba:2.4.0",
+    "star-fusion": "trinityctat/starfusion:1.15.1",
+    "t1k-rna": "ubuntu:22.04",
+    "arcashla": "ajslee/arcashla:0.6.0",
+    "piscem": "ubuntu:22.04",
+    "simpleaf": "ubuntu:22.04",
+    "starsolo": "ajslee/star:2.7.11b",
+    "oarfish": "ajslee/oarfish:0.6.2",
+    "pbfusion": "ajslee/pbfusion:0.5.1",
+    "isoseq": "ajslee/isoseq:4.0.0",
+    "longcallr": "ajslee/longcallr:2.0.0",
+    "kallisto": "ajslee/kallisto:0.51.1",
+    "salmon": "ajslee/salmon:1.10.3",
+    "trufflepig": "python:3.12-slim",
+    "assemble": "python:3.12-slim",
+}
 
 VAXRANK_INPUT_TARGETS = (
     "vcf",

@@ -41,6 +41,13 @@ from .purity import (
 from .registry import PRESETS, VALID_BACKENDS, list_presets, list_tools
 from .runner import run_pipeline
 from .version import __version__
+from .workflow import (
+    BackendRuntimeConfig,
+    compile_manifest_to_workflow,
+    render_multicontainer_runplz_script,
+    render_nextflow_slurm_config,
+    save_workflow_spec,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -203,6 +210,29 @@ def build_parser() -> argparse.ArgumentParser:
     p_pur_sel.add_argument("--include-ccf-sensitivity", action="store_true")
     p_pur_sel.add_argument("--vaf", type=float, action="append", default=None, help="Variant VAF(s) for CCF sensitivity evaluation.")
     p_pur_sel.add_argument("--json", dest="output_json", action="store_true")
+
+    # workflow (declarative multi-modality, multi-container IR -> runplz / Slurm Nextflow)
+    p_wf = sub.add_parser(
+        "workflow",
+        help="Compile a multi-modality PatientManifest into a readable workflow DAG + multi-container runplz script (Slurm/Modal/GCP/Colab).",
+    )
+    wf_sub = p_wf.add_subparsers(dest="workflow_command", metavar="ACTION")
+    p_wf_build = wf_sub.add_parser("build", help="Compile a PatientManifest into workflow_spec.json, runplz_workflow.py, and Slurm config.")
+    p_wf_build.add_argument("--manifest", required=True, help="Path to a PatientManifest JSON/YAML file.")
+    p_wf_build.add_argument("--output", "-o", required=True, help="Directory to write rendered workflow artifacts.")
+    p_wf_build.add_argument("--backend", default="slurm", choices=list(VALID_BACKENDS))
+    p_wf_build.add_argument("--gpu", action="store_true", help="Enable GPU acceleration on Parabricks/DeepSomatic/ClairS stages.")
+    p_wf_build.add_argument("--gpu-model", default="L4", help="GPU model label when --gpu is enabled (default: L4).")
+    p_wf_build.add_argument("--hifiasm-minisv", action="store_true", help="Include Heng Li hifiasm diploid normal assembly + lh3/minisv SV filtering.")
+    p_wf_build.add_argument("--slurm-partition", default=None, help="Slurm CPU partition name.")
+    p_wf_build.add_argument("--slurm-gpu-partition", default=None, help="Slurm GPU partition name.")
+    p_wf_build.add_argument("--slurm-host", default=None, help="Optional remote Slurm login host over SSH.")
+    p_wf_build.add_argument("--slurm-runtime", default="apptainer", choices=("apptainer", "singularity", "docker"))
+    p_wf_build.add_argument("--gcp-project", default=None, help="GCP project ID when --backend gcp.")
+    p_wf_build.add_argument("--gcp-zone", default=None, help="GCP zone when --backend gcp.")
+    p_wf_build.add_argument("--modal-volume", default=None, help="Modal Volume name mounted at /out when --backend modal.")
+    p_wf_build.add_argument("--shared-fs-root", default=None, help="Cluster shared filesystem path (e.g. UNC GPFS/Lustre root).")
+    p_wf_build.add_argument("--json", dest="output_json", action="store_true")
     return parser
 
 
@@ -408,6 +438,68 @@ def main(argv: Sequence[str] | None = None) -> int:
                         )
                 for w in selection.warnings:
                     print(f"  Warning: {w}", file=sys.stderr)
+            return 0
+
+    if args.command == "workflow":
+        if not args.workflow_command:
+            parser.parse_args(["workflow", "--help"])
+            return 0
+        if args.workflow_command == "build":
+            from pathlib import Path
+
+            try:
+                manifest = load_patient_manifest(args.manifest)
+                rt = BackendRuntimeConfig(
+                    backend=args.backend,
+                    slurm_partition=args.slurm_partition,
+                    slurm_gpu_partition=args.slurm_gpu_partition,
+                    slurm_host=args.slurm_host,
+                    slurm_runtime=args.slurm_runtime,
+                    gcp_project=args.gcp_project,
+                    gcp_zone=args.gcp_zone,
+                    modal_volume=args.modal_volume,
+                    shared_fs_root=args.shared_fs_root,
+                    use_gpu=bool(args.gpu),
+                    gpu_model=args.gpu_model,
+                )
+                out_dir = Path(args.output).expanduser().resolve()
+                out_dir.mkdir(parents=True, exist_ok=True)
+                wf_spec = compile_manifest_to_workflow(
+                    manifest,
+                    output=str(out_dir),
+                    runtime=rt,
+                    include_hifiasm_minisv=bool(args.hifiasm_minisv),
+                )
+                spec_path = save_workflow_spec(wf_spec, out_dir / "workflow_spec.json")
+                script_path = out_dir / f"{wf_spec.name}.py"
+                script_path.write_text(render_multicontainer_runplz_script(wf_spec), encoding="utf-8")
+                script_path.chmod(0o755)
+                nf_cfg_path: Path | None = None
+                if rt.backend == "slurm":
+                    nf_cfg_path = out_dir / "nextflow_slurm.config"
+                    nf_cfg_path.write_text(render_nextflow_slurm_config(wf_spec), encoding="utf-8")
+            except (OSError, ValueError, TypeError, ImportError) as exc:
+                print(f"openvax2: error: {exc}", file=sys.stderr)
+                raise SystemExit(2) from exc
+
+            if args.output_json:
+                print(
+                    json.dumps(
+                        {
+                            "workflow_spec_path": str(spec_path),
+                            "runplz_script_path": str(script_path),
+                            "nextflow_slurm_config_path": str(nf_cfg_path) if nf_cfg_path else None,
+                            "workflow": wf_spec.to_dict(),
+                        },
+                        indent=2,
+                    )
+                )
+            else:
+                print(wf_spec.render_summary())
+                print(f"  Spec:   {spec_path}")
+                print(f"  Script: {script_path}")
+                if nf_cfg_path is not None:
+                    print(f"  Slurm:  {nf_cfg_path}")
             return 0
 
     if args.command == "run":
