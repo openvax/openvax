@@ -60,6 +60,7 @@ from .manifest import (
     validate_manifest_uris,
 )
 from .planner import (
+    VALID_DEEPSOMATIC_MODELS,
     PipelineInputs,
     PipelinePlan,
     PipelineStage,
@@ -137,6 +138,7 @@ __all__ = [
     "TOOL_RESOURCE_URLS",
     "VALID_ASSAY_TYPES",
     "VALID_BACKENDS",
+    "VALID_DEEPSOMATIC_MODELS",
     "VALID_GENOME_BUILDS",
     "VALID_MINIMAP2_PRESETS",
     "VALID_PLATFORMS",

@@ -219,6 +219,72 @@ def _stage_blocks_for_plan(tools: set[str]) -> str:
             record_stage_error("chopper", exc)
 ''')
 
+    if "parabricks" in tools:
+        blocks.append('''
+    # --- Stage: NVIDIA Clara Parabricks GPU-accelerated alignment (pbrun fq2bam / pbrun minimap2) ---
+    if "parabricks" in stages:
+        if stage_already_done("parabricks"):
+            norm_full_bam, tum_full_bam = recover_resumed_dna_bams("parabricks", norm_full_bam, tum_full_bam)
+        else:
+            st_t0 = time.time()
+            try:
+                ref_fa = ensure_reference_fasta(genome_build, inputs.get("reference_fasta"), work_dir)
+                pbrun_bin = shutil.which("pbrun")
+                if pbrun_bin is None:
+                    raise RuntimeError(
+                        "pbrun not found on PATH; run inside nvcr.io/nvidia/clara/clara-parabricks:4.4.0-1 with a GPU."
+                    )
+                bam_dir = out_dir / "dna_bam"
+                bam_dir.mkdir(exist_ok=True)
+                produced_bams: list[str] = []
+                is_long = bool(inputs.get("long_reads")) or (inputs.get("minimap2_preset") in ("map-ont", "map-hifi", "lr:hq"))
+                for role, fq1_k, fq2_k in [
+                    ("normal", "normal_dna_fastq_1", "normal_dna_fastq_2"),
+                    ("tumor", "tumor_dna_fastq_1", "tumor_dna_fastq_2"),
+                ]:
+                    fq1_raw = inputs.get(fq1_k)
+                    if not fq1_raw or (role == "normal" and norm_full_bam) or (role == "tumor" and tum_full_bam):
+                        continue
+                    fq1 = fetch_local(fq1_raw, work_dir)
+                    fq2_raw = inputs.get(fq2_k)
+                    fq2 = fetch_local(fq2_raw, work_dir) if fq2_raw else None
+                    out_bam = bam_dir / f"{sample}_{role}.parabricks.sorted.bam"
+                    if is_long:
+                        preset_mm = inputs.get("minimap2_preset") or (
+                            "map-hifi" if any(tok in str(fq1).lower() for tok in ("pacbio", "hifi", "revio", "ccs")) else "map-ont"
+                        )
+                        run_cmd([
+                            pbrun_bin, "minimap2", "--ref", str(ref_fa),
+                            "--in-fq", str(fq1), "--preset", str(preset_mm),
+                            "--out-bam", str(out_bam),
+                        ])
+                    else:
+                        dup_metrics = bam_dir / f"{sample}_{role}.parabricks.dup_metrics.txt"
+                        fq_cmd = [
+                            pbrun_bin, "fq2bam", "--ref", str(ref_fa),
+                            "--in-fq", str(fq1),
+                        ]
+                        if fq2 is not None:
+                            fq_cmd.append(str(fq2))
+                        fq_cmd.extend([
+                            "--read-group-sm", f"{sample}_{role}",
+                            "--read-group-id-prefix", f"{sample}_{role}",
+                            "--out-bam", str(out_bam),
+                            "--out-duplicate-metrics", str(dup_metrics),
+                        ])
+                        run_cmd(fq_cmd)
+                    if not Path(str(out_bam) + ".bai").is_file():
+                        run_cmd(["samtools", "index", "-@", str(ncpu), str(out_bam)])
+                    if role == "normal":
+                        norm_full_bam = out_bam
+                    else:
+                        tum_full_bam = out_bam
+                    produced_bams.append(str(out_bam.relative_to(out_dir)))
+                manifest["stages"]["parabricks"] = {"status": "ok", "elapsed_s": round(time.time() - st_t0, 1), "outputs": produced_bams}
+            except Exception as exc:
+                record_stage_error("parabricks", exc)
+''')
+
     if "minibwa" in tools:
         blocks.append('''
     # --- Stage: minibwa (Heng Li, lh3/minibwa) fast short-read DNA alignment ---
@@ -445,9 +511,82 @@ def _stage_blocks_for_plan(tools: set[str]) -> str:
                 record_stage_error("hifiasm", exc)
 ''')
 
+    if "deepsomatic" in tools:
+        blocks.append('''
+    # --- Stage: Google DeepSomatic cross-platform somatic SNV + indel calling (ILMN / PacBio / ONT) ---
+    if "deepsomatic" in stages and tum_full_bam is not None:
+        if stage_already_done("deepsomatic"):
+            somatic_vcf_path = stage_resumed_output("deepsomatic", (".vcf.gz", ".vcf")) or somatic_vcf_path
+        else:
+            st_t0 = time.time()
+            try:
+                ref_fa = ensure_reference_fasta(genome_build, inputs.get("reference_fasta"), work_dir)
+                ds_out = out_dir / "deepsomatic"
+                ds_out.mkdir(exist_ok=True)
+                ds_work = work_dir / "deepsomatic_work"
+                ds_work.mkdir(exist_ok=True)
+                out_vcf = ds_out / f"{sample}.deepsomatic.somatic_snv_indel.vcf.gz"
+                model_type = inputs.get("deepsomatic_model")
+                if not model_type:
+                    tum_low = str(tum_full_bam).lower()
+                    if inputs.get("minimap2_preset") == "map-hifi" or any(tok in tum_low for tok in ("pacbio", "hifi", "pbmm2", "revio")):
+                        base_model = "PACBIO"
+                    elif inputs.get("minimap2_preset") == "map-ont" or inputs.get("long_reads") or any(tok in tum_low for tok in ("ont", "nanopore", "promethion", "dorado")):
+                        base_model = "ONT"
+                    elif any(tok in tum_low for tok in ("wes", "exome", "wxs")):
+                        base_model = "WES"
+                    else:
+                        base_model = "WGS"
+                    model_type = base_model if norm_full_bam is not None else f"{base_model}_TUMOR_ONLY"
+                pbrun_bin = shutil.which("pbrun") if inputs.get("use_gpu") else None
+                ds_bin = shutil.which("run_deepsomatic")
+                if pbrun_bin is not None:
+                    cmd = [
+                        pbrun_bin, "deepsomatic", "--ref", str(ref_fa),
+                        "--in-tumor-bam", str(tum_full_bam),
+                        "--out-variants", str(out_vcf),
+                        "--model-type", str(model_type),
+                    ]
+                    if norm_full_bam is not None:
+                        cmd.extend(["--in-normal-bam", str(norm_full_bam)])
+                    run_cmd(cmd)
+                elif ds_bin is not None:
+                    cmd = [
+                        ds_bin,
+                        f"--model_type={model_type}",
+                        f"--ref={ref_fa}",
+                        f"--reads_tumor={tum_full_bam}",
+                        f"--output_vcf={out_vcf}",
+                        f"--sample_name_tumor={sample}_tumor",
+                        f"--num_shards={ncpu}",
+                        f"--intermediate_results_dir={ds_work}",
+                    ]
+                    if norm_full_bam is not None:
+                        cmd.extend([
+                            f"--reads_normal={norm_full_bam}",
+                            f"--sample_name_normal={sample}_normal",
+                        ])
+                    run_cmd(cmd)
+                else:
+                    raise RuntimeError(
+                        "Neither run_deepsomatic nor pbrun found on PATH; run inside google/deepsomatic:1.8.0 or Parabricks container."
+                    )
+                if out_vcf.is_file() and not Path(str(out_vcf) + ".tbi").is_file() and shutil.which("tabix"):
+                    run_cmd(["tabix", "-p", "vcf", str(out_vcf)])
+                somatic_vcf_path = out_vcf
+                manifest["stages"]["deepsomatic"] = {
+                    "status": "ok",
+                    "elapsed_s": round(time.time() - st_t0, 1),
+                    "model_type": model_type,
+                    "outputs": [str(out_vcf.relative_to(out_dir))],
+                }
+            except Exception as exc:
+                record_stage_error("deepsomatic", exc)
+''')
+
     if "mutect2" in tools:
         blocks.append('''
-    # --- Stage: GATK Mutect2 somatic SNV + indel calling (supports BAM & CRAM) ---
+    # --- Stage: GATK Mutect2 somatic SNV + indel calling (BAM/CRAM, optional chrom scatter-gather or GPU Parabricks) ---
     if "mutect2" in stages and tum_full_bam is not None:
         if stage_already_done("mutect2"):
             somatic_vcf_path = stage_resumed_output("mutect2", (".vcf.gz", ".vcf")) or somatic_vcf_path
@@ -455,40 +594,185 @@ def _stage_blocks_for_plan(tools: set[str]) -> str:
             st_t0 = time.time()
             try:
                 ref_fa = ensure_reference_fasta(genome_build, inputs.get("reference_fasta"), work_dir)
-                gatk_bin = shutil.which("gatk")
-                if gatk_bin is None:
-                    gatk_zip = download_file(RESOURCE_URLS["gatk_zip"], work_dir / "gatk.zip")
-                    run_cmd(["unzip", "-o", str(gatk_zip), "-d", str(work_dir)])
-                    gatk_bin = str(next(p for p in work_dir.rglob("gatk") if p.is_file()))
-                dict_path = ref_fa.with_suffix(".dict")
-                if not dict_path.exists():
-                    run_cmd([gatk_bin, "CreateSequenceDictionary", "-R", str(ref_fa), "-O", str(dict_path)])
                 m2_dir = out_dir / "mutect2"
                 m2_dir.mkdir(exist_ok=True)
-                raw_vcf = work_dir / f"{sample}.mutect2.unfiltered.vcf.gz"
-                f1r2_tar = work_dir / f"{sample}.mutect2.f1r2.tar.gz"
-                ro_model = work_dir / f"{sample}.mutect2.read_orientation_model.tar.gz"
                 filt_vcf = m2_dir / f"{sample}.mutect2.somatic_snv_indel.vcf.gz"
-                cmd = [
-                    gatk_bin, "Mutect2", "-R", str(ref_fa), "-I", str(tum_full_bam),
-                    "-O", str(raw_vcf), "--f1r2-tar-gz", str(f1r2_tar),
-                    "--native-pair-hmm-threads", str(ncpu),
-                ]
-                if norm_full_bam is not None:
-                    norm_sm = read_bam_sample_name(norm_full_bam)
-                    cmd.extend(["-I", str(norm_full_bam)])
-                    if norm_sm:
-                        cmd.extend(["-normal", norm_sm])
-                run_cmd(cmd)
-                filter_cmd = [gatk_bin, "FilterMutectCalls", "-R", str(ref_fa), "-V", str(raw_vcf), "-O", str(filt_vcf)]
-                if f1r2_tar.is_file():
-                    run_cmd([gatk_bin, "LearnReadOrientationModel", "-I", str(f1r2_tar), "-O", str(ro_model)])
-                    filter_cmd.extend(["--ob-priors", str(ro_model)])
-                run_cmd(filter_cmd)
+                scatter_chroms = list(inputs.get("mutect2_chromosomes") or [])
+                pbrun_bin = shutil.which("pbrun") if inputs.get("use_gpu") else None
+                norm_sm = read_bam_sample_name(norm_full_bam) if norm_full_bam is not None else None
+                tum_sm = read_bam_sample_name(tum_full_bam) or f"{sample}_tumor"
+
+                if pbrun_bin is not None:
+                    raw_vcf = work_dir / f"{sample}.mutect2.unfiltered.vcf.gz"
+                    pb_cmd = [
+                        pbrun_bin, "mutectcaller", "--ref", str(ref_fa),
+                        "--in-tumor-bam", str(tum_full_bam), "--tumor-name", tum_sm,
+                        "--out-vcf", str(raw_vcf),
+                    ]
+                    if norm_full_bam is not None:
+                        pb_cmd.extend(["--in-normal-bam", str(norm_full_bam)])
+                        if norm_sm:
+                            pb_cmd.extend(["--normal-name", norm_sm])
+                    run_cmd(pb_cmd)
+                    gatk_bin = shutil.which("gatk")
+                    if gatk_bin is not None:
+                        run_cmd([gatk_bin, "FilterMutectCalls", "-R", str(ref_fa), "-V", str(raw_vcf), "-O", str(filt_vcf)])
+                    else:
+                        shutil.copy2(raw_vcf, filt_vcf)
+                    m2_mode = "parabricks_gpu"
+                else:
+                    gatk_bin = shutil.which("gatk")
+                    if gatk_bin is None:
+                        gatk_zip = download_file(RESOURCE_URLS["gatk_zip"], work_dir / "gatk.zip")
+                        run_cmd(["unzip", "-o", str(gatk_zip), "-d", str(work_dir)])
+                        gatk_bin = str(next(p for p in work_dir.rglob("gatk") if p.is_file()))
+                    dict_path = ref_fa.with_suffix(".dict")
+                    if not dict_path.exists():
+                        run_cmd([gatk_bin, "CreateSequenceDictionary", "-R", str(ref_fa), "-O", str(dict_path)])
+                    raw_vcf = work_dir / f"{sample}.mutect2.unfiltered.vcf.gz"
+                    ro_model = work_dir / f"{sample}.mutect2.read_orientation_model.tar.gz"
+                    if scatter_chroms:
+                        scatter_dir = work_dir / "mutect2_scatter"
+                        scatter_dir.mkdir(exist_ok=True)
+                        workers = max(1, min(len(scatter_chroms), ncpu))
+                        threads_per_worker = max(1, ncpu // workers)
+
+                        def _run_chrom(chrom: str) -> tuple[Path, Path, Path]:
+                            c_vcf = scatter_dir / f"{sample}.{chrom}.unfiltered.vcf.gz"
+                            c_f1r2 = scatter_dir / f"{sample}.{chrom}.f1r2.tar.gz"
+                            c_stats = Path(f"{c_vcf}.stats")
+                            c_cmd = [
+                                gatk_bin, "Mutect2", "-R", str(ref_fa), "-I", str(tum_full_bam),
+                                "-L", str(chrom), "-O", str(c_vcf), "--f1r2-tar-gz", str(c_f1r2),
+                                "--native-pair-hmm-threads", str(threads_per_worker),
+                            ]
+                            if norm_full_bam is not None:
+                                c_cmd.extend(["-I", str(norm_full_bam)])
+                                if norm_sm:
+                                    c_cmd.extend(["-normal", norm_sm])
+                            run_cmd(c_cmd)
+                            return c_vcf, c_f1r2, c_stats
+
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                            results = list(pool.map(_run_chrom, scatter_chroms))
+                        merge_cmd = [gatk_bin, "MergeVcfs", "-O", str(raw_vcf)]
+                        for c_vcf, _, _ in results:
+                            merge_cmd.extend(["-I", str(c_vcf)])
+                        run_cmd(merge_cmd)
+                        stat_files = [c_stats for _, _, c_stats in results if c_stats.is_file()]
+                        merged_stats = Path(f"{raw_vcf}.stats")
+                        if stat_files:
+                            ms_cmd = [gatk_bin, "MergeMutectStats", "-O", str(merged_stats)]
+                            for sf in stat_files:
+                                ms_cmd.extend(["-stats", str(sf)])
+                            run_cmd(ms_cmd)
+                        f1r2_files = [c_f1r2 for _, c_f1r2, _ in results if c_f1r2.is_file()]
+                        filter_cmd = [gatk_bin, "FilterMutectCalls", "-R", str(ref_fa), "-V", str(raw_vcf), "-O", str(filt_vcf)]
+                        if merged_stats.is_file():
+                            filter_cmd.extend(["--stats", str(merged_stats)])
+                        if f1r2_files:
+                            ro_cmd = [gatk_bin, "LearnReadOrientationModel", "-O", str(ro_model)]
+                            for f1 in f1r2_files:
+                                ro_cmd.extend(["-I", str(f1)])
+                            run_cmd(ro_cmd)
+                            filter_cmd.extend(["--ob-priors", str(ro_model)])
+                        run_cmd(filter_cmd)
+                        m2_mode = f"scattered_{len(scatter_chroms)}_contigs"
+                    else:
+                        f1r2_tar = work_dir / f"{sample}.mutect2.f1r2.tar.gz"
+                        cmd = [
+                            gatk_bin, "Mutect2", "-R", str(ref_fa), "-I", str(tum_full_bam),
+                            "-O", str(raw_vcf), "--f1r2-tar-gz", str(f1r2_tar),
+                            "--native-pair-hmm-threads", str(ncpu),
+                        ]
+                        if norm_full_bam is not None:
+                            cmd.extend(["-I", str(norm_full_bam)])
+                            if norm_sm:
+                                cmd.extend(["-normal", norm_sm])
+                        run_cmd(cmd)
+                        filter_cmd = [gatk_bin, "FilterMutectCalls", "-R", str(ref_fa), "-V", str(raw_vcf), "-O", str(filt_vcf)]
+                        if f1r2_tar.is_file():
+                            run_cmd([gatk_bin, "LearnReadOrientationModel", "-I", str(f1r2_tar), "-O", str(ro_model)])
+                            filter_cmd.extend(["--ob-priors", str(ro_model)])
+                        run_cmd(filter_cmd)
+                        m2_mode = "single_pass"
                 somatic_vcf_path = filt_vcf
-                manifest["stages"]["mutect2"] = {"status": "ok", "elapsed_s": round(time.time() - st_t0, 1), "outputs": [str(filt_vcf.relative_to(out_dir))]}
+                manifest["stages"]["mutect2"] = {
+                    "status": "ok",
+                    "elapsed_s": round(time.time() - st_t0, 1),
+                    "mode": m2_mode,
+                    "outputs": [str(filt_vcf.relative_to(out_dir))],
+                }
             except Exception as exc:
                 record_stage_error("mutect2", exc)
+''')
+
+    if "clairs" in tools:
+        blocks.append('''
+    # --- Stage: ClairS paired somatic SNV + indel calling (ONT / PacBio / Illumina) ---
+    if "clairs" in stages and tum_full_bam is not None and norm_full_bam is not None:
+        if stage_already_done("clairs"):
+            if somatic_vcf_path is None:
+                somatic_vcf_path = stage_resumed_output("clairs", (".vcf.gz", ".vcf"))
+        else:
+            st_t0 = time.time()
+            try:
+                ref_fa = ensure_reference_fasta(genome_build, inputs.get("reference_fasta"), work_dir)
+                clairs_bin = shutil.which("run_clairs")
+                if clairs_bin is None:
+                    raise RuntimeError("run_clairs not found on PATH; run inside hkubal/clairs:v0.3.0 container.")
+                cs_work = work_dir / "clairs_run"
+                cs_work.mkdir(exist_ok=True)
+                cs_out = out_dir / "clairs"
+                cs_out.mkdir(exist_ok=True)
+                platform = inputs.get("clairs_platform")
+                if not platform:
+                    tum_low = str(tum_full_bam).lower()
+                    if inputs.get("minimap2_preset") == "map-hifi" or any(tok in tum_low for tok in ("pacbio", "hifi", "pbmm2", "revio")):
+                        platform = "hifi_revio"
+                    elif inputs.get("minimap2_preset") == "map-ont" or inputs.get("long_reads") or any(tok in tum_low for tok in ("ont", "nanopore", "promethion", "dorado")):
+                        platform = "ont_r10_dorado_sup_5khz"
+                    else:
+                        platform = "ilmn"
+                cs_cmd = [
+                    clairs_bin,
+                    "--tumor_bam_fn", str(tum_full_bam),
+                    "--normal_bam_fn", str(norm_full_bam),
+                    "--ref_fn", str(ref_fa),
+                    "--threads", str(ncpu),
+                    "--platform", str(platform),
+                    "--output_dir", str(cs_work),
+                    "--sample_name", sample,
+                    "--enable_indel_calling",
+                ]
+                run_cmd(cs_cmd)
+                out_vcf = cs_out / f"{sample}.clairs.somatic_snv_indel.vcf.gz"
+                combined = cs_work / "output.vcf.gz"
+                snv_v = cs_work / "snv.vcf.gz"
+                indel_v = cs_work / "indel.vcf.gz"
+                if combined.is_file():
+                    shutil.copy2(combined, out_vcf)
+                    if Path(str(combined) + ".tbi").is_file():
+                        shutil.copy2(Path(str(combined) + ".tbi"), Path(str(out_vcf) + ".tbi"))
+                elif snv_v.is_file() and indel_v.is_file():
+                    run_cmd(
+                        f"bcftools concat -a -Oz -o {shlex.quote(str(out_vcf))} {shlex.quote(str(snv_v))} {shlex.quote(str(indel_v))} "
+                        f"&& tabix -p vcf {shlex.quote(str(out_vcf))}"
+                    )
+                elif snv_v.is_file():
+                    shutil.copy2(snv_v, out_vcf)
+                else:
+                    raise RuntimeError(f"ClairS produced no somatic VCF under {cs_work}")
+                if somatic_vcf_path is None:
+                    somatic_vcf_path = out_vcf
+                manifest["stages"]["clairs"] = {
+                    "status": "ok",
+                    "elapsed_s": round(time.time() - st_t0, 1),
+                    "platform": platform,
+                    "outputs": [str(out_vcf.relative_to(out_dir))],
+                }
+            except Exception as exc:
+                record_stage_error("clairs", exc)
 ''')
 
     if "strelka2" in tools:
@@ -1643,7 +1927,7 @@ def _stage_blocks_for_plan(tools: set[str]) -> str:
 
 
 def render_runplz_script(plan: PipelinePlan) -> str:
-    """Render a standalone CPU-only Python script runnable via ``runplz`` or local Python."""
+    """Render a standalone Python script runnable via ``runplz`` (CPU or GPU) or local Python."""
     tools = set(plan.tool_names)
     apt_pkgs, pip_pkgs = _required_image_packages(plan)
     plan_json = json.dumps(plan.to_dict(), indent=2, sort_keys=True)
@@ -1651,9 +1935,12 @@ def render_runplz_script(plan: PipelinePlan) -> str:
     app_slug = re.sub(r"[^a-z0-9-]+", "-", f"openvax2-{plan.inputs.sample.lower()}").strip("-") or "openvax2"
     pip_chain = f"\n        .pip_install({', '.join(repr(p) for p in pip_pkgs)})" if pip_pkgs else ""
     stage_code = _stage_blocks_for_plan(tools)
+    gpu_val = plan.gpu_type if plan.runtime_profile == "gpu" else None
+    profile_banner = f"GPU ({gpu_val})" if gpu_val else "CPU-only"
+    gpu_note = f"gpu={gpu_val!r}" if gpu_val else "CPU-only, gpu=None"
 
     return f'''#!/usr/bin/env python3
-"""Auto-generated openvax2 input pipeline (CPU-only).
+"""Auto-generated openvax2 input pipeline ({profile_banner}).
 
 Sample:  {plan.inputs.sample}
 Preset:  {plan.preset}
@@ -1661,7 +1948,7 @@ Stages:  {", ".join(plan.tool_names)}
 Backend: {plan.backend}
 Output:  {plan.output.raw}
 
-Run remotely via runplz (CPU-only, gpu=None):
+Run remotely via runplz ({gpu_note}):
     runplz --outputs-dir <staging_dir> {plan.backend} openvax2_pipeline.py
 
 Or execute locally:
@@ -1672,6 +1959,7 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+import concurrent.futures
 import csv
 import gzip
 import json
@@ -2245,7 +2533,7 @@ def execute_pipeline(out_dir: Path, work_dir: Path, *, resume: bool = True, fail
             manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
             raise exc
 
-    need_full_dna = any(t in stages for t in ("cramino", "mutect2", "strelka2", "bcftools-germline", "hiphase", "longphase", "manta", "delly", "severus", "minisv", "savana", "nanomonsv", "sniffles2", "modkit", "trgt", "facets", "sequenza", "purple"))
+    need_full_dna = any(t in stages for t in ("cramino", "deepsomatic", "mutect2", "clairs", "strelka2", "bcftools-germline", "hiphase", "longphase", "manta", "delly", "severus", "minisv", "savana", "nanomonsv", "sniffles2", "modkit", "trgt", "facets", "sequenza", "purple"))
     norm_full_bam: Path | None = fetch_local(inputs["normal_dna_bam"], work_dir) if (need_full_dna and inputs.get("normal_dna_bam")) else None
     tum_full_bam: Path | None = fetch_local(inputs["tumor_dna_bam"], work_dir) if (need_full_dna and inputs.get("tumor_dna_bam")) else None
     somatic_vcf_path: Path | None = fetch_local(inputs["existing_vcf"], work_dir) if inputs.get("existing_vcf") else None
@@ -2305,7 +2593,7 @@ def _resolve_remote_work_dir() -> Path:
 
 
 if HAS_RUNPLZ:
-    @app.function(image=image, gpu=None, min_memory={plan.recommended_ram_gb!r}, timeout={plan.max_runtime_seconds!r})
+    @app.function(image=image, gpu={gpu_val!r}, min_memory={plan.recommended_ram_gb!r}, timeout={plan.max_runtime_seconds!r})
     def run_pipeline_remote() -> dict:
         out_dir = Path(os.environ.get("RUNPLZ_OUT", str(Path(tempfile.gettempdir()) / "openvax2_out")))
         work_dir = _resolve_remote_work_dir()

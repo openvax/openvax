@@ -175,6 +175,22 @@ class PresetSpec:
 
 TOOLS: dict[str, ToolSpec] = {
     # --- 1. DNA Alignment ---
+    "parabricks": ToolSpec(
+        name="parabricks",
+        display_name="NVIDIA Clara Parabricks (GPU fq2bam / minimap2)",
+        category="dna_alignment",
+        produces=("tumor_dna_bam", "normal_dna_bam"),
+        provides_slots=("tumor_dna_bam", "normal_dna_bam"),
+        requires_any=(("tumor_dna_fastq_1",), ("normal_dna_fastq_1",)),
+        preferred_inputs=("tumor_dna_fastq_1", "tumor_dna_fastq_2", "normal_dna_fastq_1", "normal_dna_fastq_2"),
+        species_support="cross_species",
+        default_in_auto=False,
+        runtime_profile="gpu",
+        execution_order=3,
+        recommended_ram_gb=32,
+        summary="GPU-accelerated DNA alignment + sort + markdup (pbrun fq2bam for Illumina, pbrun minimap2 for long reads; ~10-40x speedup).",
+        upstream_url="https://docs.nvidia.com/clara/parabricks/",
+    ),
     "minibwa": ToolSpec(
         name="minibwa",
         display_name="minibwa (Heng Li, lh3/minibwa)",
@@ -249,6 +265,22 @@ TOOLS: dict[str, ToolSpec] = {
         upstream_url="https://github.com/wdecoster/cramino",
     ),
     # --- 2. Somatic SNV & Indel Calling ---
+    "deepsomatic": ToolSpec(
+        name="deepsomatic",
+        display_name="Google DeepSomatic (ILMN + PacBio + ONT)",
+        category="somatic_snv_indel",
+        produces=("vcf",),
+        provides_slots=("somatic_vcf",),
+        requires_any=(("tumor_dna_bam",),),
+        preferred_inputs=("tumor_dna_bam", "normal_dna_bam"),
+        species_support="cross_species",
+        default_in_auto=False,
+        runtime_profile="gpu_optional",
+        execution_order=11,
+        recommended_ram_gb=32,
+        summary="Unified deep-learning somatic SNV + indel caller across Illumina WES/WGS/FFPE, PacBio HiFi, and ONT (paired or tumor-only; GPU-accelerated) -> --vcf.",
+        upstream_url="https://github.com/google/deepsomatic",
+    ),
     "mutect2": ToolSpec(
         name="mutect2",
         display_name="GATK Mutect2 (v4.5.0.0)",
@@ -259,10 +291,27 @@ TOOLS: dict[str, ToolSpec] = {
         preferred_inputs=("tumor_dna_bam", "normal_dna_bam"),
         species_support="cross_species",
         default_in_auto=True,
+        runtime_profile="gpu_optional",
         execution_order=12,
         recommended_ram_gb=16,
-        summary="Paired tumor/normal (or tumor-only) somatic SNV + indel calling (supports BAM & CRAM) -> --vcf.",
+        summary="Paired tumor/normal (or tumor-only) somatic SNV + indel calling (supports BAM/CRAM, chromosome scatter-gather, and GPU Parabricks) -> --vcf.",
         upstream_url="https://gatk.broadinstitute.org/",
+    ),
+    "clairs": ToolSpec(
+        name="clairs",
+        display_name="ClairS (ONT / PacBio / Illumina somatic SNV+indel)",
+        category="somatic_snv_indel",
+        produces=("vcf",),
+        provides_slots=("somatic_vcf",),
+        requires_any=(("tumor_dna_bam", "normal_dna_bam"),),
+        preferred_inputs=("tumor_dna_bam", "normal_dna_bam"),
+        species_support="cross_species",
+        default_in_auto=False,
+        runtime_profile="gpu_optional",
+        execution_order=13,
+        recommended_ram_gb=24,
+        summary="Paired somatic SNV + indel caller (ONT EPI2ME wf-somatic-variation standard; also supports PacBio HiFi and Illumina; GPU-accelerated) -> --vcf.",
+        upstream_url="https://github.com/HKU-BAL/ClairS",
     ),
     "strelka2": ToolSpec(
         name="strelka2",
@@ -813,6 +862,48 @@ PRESETS: dict[str, PresetSpec] = {
             "oarfish",
         ),
         recommended_ram_gb=24,
+    ),
+    "openvax-bwa": PresetSpec(
+        name="openvax-bwa",
+        summary=(
+            "Conservative clinical short-read preset using battle-tested bwa-mem2 (instead of minibwa) + "
+            "Mutect2 + bcftools germline + Manta SVs + STAR + Arriba + LILAC + mhc-baf + T1K RNA + piscem."
+        ),
+        tools=(
+            "bwa-mem2",
+            "mutect2",
+            "bcftools-germline",
+            "manta",
+            "lilac",
+            "mhc-baf",
+            "star",
+            "arriba",
+            "t1k-rna",
+            "piscem",
+        ),
+        recommended_ram_gb=36,
+    ),
+    "openvax-gpu": PresetSpec(
+        name="openvax-gpu",
+        summary=(
+            "GPU-accelerated clinical workflow: Clara Parabricks alignment (fq2bam/minimap2) + DeepSomatic SNVs/indels "
+            "+ bcftools germline + Manta SVs + PURPLE + LILAC + mhc-baf + STAR + Arriba + T1K RNA + piscem + Trufflepig."
+        ),
+        tools=(
+            "parabricks",
+            "deepsomatic",
+            "bcftools-germline",
+            "manta",
+            "purple",
+            "lilac",
+            "mhc-baf",
+            "star",
+            "arriba",
+            "t1k-rna",
+            "piscem",
+            "trufflepig",
+        ),
+        recommended_ram_gb=36,
     ),
 }
 

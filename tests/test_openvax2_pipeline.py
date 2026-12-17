@@ -171,7 +171,9 @@ def test_registry_presets_and_modern_2026_defaults():
     tools = list_tools()
     assert {t.name for t in tools} == set(TOOLS)
     for t in tools:
-        assert t.runtime_profile == "cpu"
+        assert t.runtime_profile in {"cpu", "gpu_optional", "gpu"}
+        if t.default_in_auto:
+            assert t.runtime_profile in {"cpu", "gpu_optional"}
         assert get_tool(t.name) == t
     assert {p.name for p in list_presets()} == set(PRESETS)
 
