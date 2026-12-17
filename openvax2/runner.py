@@ -158,7 +158,7 @@ def _required_image_packages(plan: PipelinePlan) -> tuple[list[str], list[str]]:
         apt.append("default-jre-headless")
     if tools & {"minibwa", "t1k-dna", "t1k-rna"}:
         apt.extend(["git", "build-essential", "zlib1g-dev", "perl"])
-    if tools & {"piscem", "oarfish"}:
+    if tools & {"piscem", "oarfish", "chopper", "cramino"}:
         apt.extend(["git", "build-essential", "cmake", "pkg-config", "libssl-dev", "zlib1g-dev", "cargo", "rustc"])
     if tools & {"manta", "strelka2"}:
         apt.append("python2")
@@ -188,6 +188,36 @@ def _required_image_packages(plan: PipelinePlan) -> tuple[list[str], list[str]]:
 
 def _stage_blocks_for_plan(tools: set[str]) -> str:
     blocks: list[str] = []
+
+    if "chopper" in tools:
+        blocks.append('''
+    # --- Stage: chopper (Rust NanoPack2) long-read FASTQ quality/length filtering ---
+    if "chopper" in stages and not stage_already_done("chopper"):
+        st_t0 = time.time()
+        try:
+            chop_bin = shutil.which("chopper")
+            if chop_bin is None:
+                run_cmd(["cargo", "install", "--locked", "chopper"])
+                chop_bin = str(Path.home() / ".cargo" / "bin" / "chopper")
+            qc_dir = out_dir / "qc" / "chopper"
+            qc_dir.mkdir(parents=True, exist_ok=True)
+            produced_qc: list[str] = []
+            for role_key in ("normal_dna_fastq_1", "tumor_dna_fastq_1", "rna_fastq_1"):
+                fq_raw = inputs.get(role_key)
+                if not fq_raw:
+                    continue
+                fq_p = fetch_local(fq_raw, work_dir)
+                out_fq = qc_dir / f"{sample}_{role_key}.filtered.fastq.gz"
+                cat_cmd = f"gzip -dc {shlex.quote(str(fq_p))}" if str(fq_p).endswith(".gz") else f"cat {shlex.quote(str(fq_p))}"
+                run_cmd(
+                    f"{cat_cmd} | {shlex.quote(chop_bin)} -q 10 -l 500 --threads {ncpu} "
+                    f"| gzip -c > {shlex.quote(str(out_fq))}"
+                )
+                produced_qc.append(str(out_fq.relative_to(out_dir)))
+            manifest["stages"]["chopper"] = {"status": "ok", "elapsed_s": round(time.time() - st_t0, 1), "outputs": produced_qc}
+        except Exception as exc:
+            record_stage_error("chopper", exc)
+''')
 
     if "minibwa" in tools:
         blocks.append('''
@@ -311,10 +341,14 @@ def _stage_blocks_for_plan(tools: set[str]) -> str:
                     if not fq_raw or (role == "normal" and norm_full_bam) or (role == "tumor" and tum_full_bam):
                         continue
                     fq = fetch_local(fq_raw, work_dir)
+                    fq_low = str(fq_raw).lower()
+                    mm_preset = inputs.get("minimap2_preset") or (
+                        "map-hifi" if any(tok in fq_low for tok in ("pacbio", "hifi", "pbmm2", "revio", "ccs")) else "map-ont"
+                    )
                     rg = f"@RG\\\\tID:{sample}_{role}\\\\tSM:{sample}_{role}"
                     out_bam = bam_dir / f"{sample}_{role}.longread.sorted.bam"
                     run_cmd(
-                        f"{shlex.quote(str(mm_bin))} -ax map-ont -t {ncpu} -R {shlex.quote(rg)} "
+                        f"{shlex.quote(str(mm_bin))} -ax {shlex.quote(str(mm_preset))} -t {ncpu} -R {shlex.quote(rg)} "
                         f"{shlex.quote(str(ref_fa))} {shlex.quote(str(fq))} "
                         f"| samtools sort -@ {ncpu} -o {shlex.quote(str(out_bam))} - "
                         f"&& samtools index -@ {ncpu} {shlex.quote(str(out_bam))}"
@@ -327,6 +361,34 @@ def _stage_blocks_for_plan(tools: set[str]) -> str:
                 manifest["stages"]["minimap2"] = {"status": "ok", "elapsed_s": round(time.time() - st_t0, 1), "outputs": produced_bams}
             except Exception as exc:
                 record_stage_error("minimap2", exc)
+''')
+
+    if "cramino" in tools:
+        blocks.append('''
+    # --- Stage: cramino (Rust NanoPack2) long-read BAM/CRAM QC summary ---
+    if "cramino" in stages and not stage_already_done("cramino"):
+        st_t0 = time.time()
+        try:
+            cram_bin = shutil.which("cramino")
+            if cram_bin is None:
+                run_cmd(["cargo", "install", "--locked", "cramino"])
+                cram_bin = str(Path.home() / ".cargo" / "bin" / "cramino")
+            qc_dir = out_dir / "qc"
+            qc_dir.mkdir(exist_ok=True)
+            produced_qc = []
+            for label, bam_p in (
+                ("normal_dna", norm_full_bam),
+                ("tumor_dna", tum_full_bam),
+                ("rna", rna_bam_path),
+            ):
+                if bam_p is None or not bam_p.is_file():
+                    continue
+                qc_txt = qc_dir / f"{sample}_{label}.cramino.txt"
+                run_cmd(f"{shlex.quote(cram_bin)} --threads {ncpu} {shlex.quote(str(bam_p))} > {shlex.quote(str(qc_txt))}")
+                produced_qc.append(str(qc_txt.relative_to(out_dir)))
+            manifest["stages"]["cramino"] = {"status": "ok", "elapsed_s": round(time.time() - st_t0, 1), "outputs": produced_qc}
+        except Exception as exc:
+            record_stage_error("cramino", exc)
 ''')
 
     if "mutect2" in tools:
@@ -1910,7 +1972,7 @@ def execute_pipeline(out_dir: Path, work_dir: Path, *, resume: bool = True, fail
             manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
             raise exc
 
-    need_full_dna = any(t in stages for t in ("mutect2", "strelka2", "bcftools-germline", "manta", "delly", "severus", "savana", "nanomonsv", "sniffles2", "facets", "sequenza", "purple"))
+    need_full_dna = any(t in stages for t in ("cramino", "mutect2", "strelka2", "bcftools-germline", "manta", "delly", "severus", "savana", "nanomonsv", "sniffles2", "facets", "sequenza", "purple"))
     norm_full_bam: Path | None = fetch_local(inputs["normal_dna_bam"], work_dir) if (need_full_dna and inputs.get("normal_dna_bam")) else None
     tum_full_bam: Path | None = fetch_local(inputs["tumor_dna_bam"], work_dir) if (need_full_dna and inputs.get("tumor_dna_bam")) else None
     somatic_vcf_path: Path | None = fetch_local(inputs["existing_vcf"], work_dir) if inputs.get("existing_vcf") else None
