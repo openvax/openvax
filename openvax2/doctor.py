@@ -26,12 +26,15 @@ from .registry import VALID_BACKENDS, get_preset, get_tool
 # Required local system executables per curated tool when executing locally
 # (tools marked auto_fetched=True can be built/downloaded automatically if build tools exist).
 _TOOL_BINARIES: dict[str, tuple[tuple[str, bool], ...]] = {
+    "parabricks": (("pbrun", False), ("samtools", False)),
     "minibwa": (("minibwa", True), ("samtools", False)),
     "bwa-mem2": (("bwa-mem2", True), ("samtools", False)),
     "minimap2": (("minimap2", True), ("samtools", False)),
     "chopper": (("chopper", True),),
     "cramino": (("cramino", True),),
+    "deepsomatic": (("run_deepsomatic", False), ("tabix", False)),
     "mutect2": (("gatk", True), ("java", False), ("samtools", False)),
+    "clairs": (("run_clairs", False), ("bcftools", False), ("tabix", False)),
     "strelka2": (("configureStrelkaSomaticWorkflow.py", True), ("python2", False), ("samtools", False)),
     "bcftools-germline": (("bcftools", False), ("tabix", False)),
     "manta": (("configManta.py", True), ("python2", False), ("samtools", False)),

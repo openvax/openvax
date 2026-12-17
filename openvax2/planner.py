@@ -29,7 +29,21 @@ from .registry import (
 )
 
 HUMAN_SPECIES_TOKENS = frozenset({"human", "homo_sapiens", "homo sapiens", "hsapiens", "9606"})
+_DNA_ALIGNER_TOOLS = frozenset({"parabricks", "minibwa", "bwa-mem2", "minimap2"})
+_SNV_CALLER_TOOLS = frozenset({"deepsomatic", "mutect2", "clairs", "strelka2"})
 _SV_CALLER_TOOLS = frozenset({"manta", "delly", "severus", "minisv", "savana", "nanomonsv", "sniffles2"})
+VALID_DEEPSOMATIC_MODELS = (
+    "WGS",
+    "WES",
+    "PACBIO",
+    "ONT",
+    "FFPE_WGS",
+    "FFPE_WES",
+    "WGS_TUMOR_ONLY",
+    "WES_TUMOR_ONLY",
+    "PACBIO_TUMOR_ONLY",
+    "ONT_TUMOR_ONLY",
+)
 
 
 @dataclass(frozen=True)
@@ -56,6 +70,11 @@ class PipelineInputs:
     snp_panel_vcf: str | None = None
     long_reads: bool = False
     minimap2_preset: str | None = None
+    use_gpu: bool = False
+    gpu_type: str | None = None
+    deepsomatic_model: str | None = None
+    clairs_platform: str | None = None
+    mutect2_chromosomes: tuple[str, ...] = field(default_factory=tuple)
     existing_vcf: str | None = None
     existing_sv_vcf: str | None = None
     existing_germline_vcf: str | None = None
@@ -99,6 +118,18 @@ class PipelineInputs:
             if mm_clean not in valid_mm:
                 raise ValueError(f"Unknown minimap2_preset {self.minimap2_preset!r}; choose from: {', '.join(valid_mm)}")
             object.__setattr__(self, "minimap2_preset", mm_clean)
+
+        if self.deepsomatic_model is not None:
+            ds_clean = str(self.deepsomatic_model).strip().upper()
+            if ds_clean not in VALID_DEEPSOMATIC_MODELS:
+                raise ValueError(
+                    f"Unknown deepsomatic_model {self.deepsomatic_model!r}; choose from: {', '.join(VALID_DEEPSOMATIC_MODELS)}"
+                )
+            object.__setattr__(self, "deepsomatic_model", ds_clean)
+
+        if self.mutect2_chromosomes:
+            clean_chroms = tuple(str(c).strip() for c in self.mutect2_chromosomes if str(c).strip())
+            object.__setattr__(self, "mutect2_chromosomes", clean_chroms)
 
     @property
     def is_human(self) -> bool:
@@ -199,6 +230,8 @@ class PipelinePlan:
     output: OutputLocation
     preset: str = "auto"
     backend: str = "colab"
+    runtime_profile: str = "cpu"
+    gpu_type: str | None = None
     high_mem: bool = True
     max_runtime_seconds: int = 5400
     recommended_ram_gb: int = 16
@@ -213,7 +246,8 @@ class PipelinePlan:
             "schema": "openvax2.pipeline_plan.v1",
             "preset": self.preset,
             "backend": self.backend,
-            "runtime_profile": "cpu",
+            "runtime_profile": self.runtime_profile,
+            "gpu_type": self.gpu_type,
             "high_mem": self.high_mem,
             "max_runtime_seconds": self.max_runtime_seconds,
             "recommended_ram_gb": self.recommended_ram_gb,
@@ -238,7 +272,7 @@ def tool_inputs_satisfied(spec: ToolSpec, available_slots: set[str]) -> tuple[st
 
 
 def _derive_slots(spec: ToolSpec, slots: set[str]) -> set[str]:
-    if spec.name in ("minibwa", "bwa-mem2", "minimap2"):
+    if spec.name in _DNA_ALIGNER_TOOLS:
         produced: set[str] = set()
         if "tumor_dna_fastq_1" in slots:
             produced.add("tumor_dna_bam")
@@ -313,7 +347,7 @@ def build_plan(
                 elif tool_name == "mhc-baf":
                     continue
             spec = get_tool(tool_name)
-            if tool_name in ("minibwa", "bwa-mem2", "minimap2"):
+            if tool_name in _DNA_ALIGNER_TOOLS:
                 need_t = "tumor_dna_fastq_1" in simulated and "tumor_dna_bam" not in simulated
                 need_n = "normal_dna_fastq_1" in simulated and "normal_dna_bam" not in simulated
                 if not (need_t or need_n):
@@ -322,7 +356,7 @@ def build_plan(
                 (tool_name == "star" and ("rna_bam" in simulated or not has_rna_reads))
                 or (tool_name == "arriba" and (not has_rna or "fusions" not in missing_set))
                 or (tool_name == "star-fusion" and "fusions" not in missing_set)
-                or (tool_name in ("mutect2", "strelka2") and "vcf" not in missing_set)
+                or (tool_name in _SNV_CALLER_TOOLS and "vcf" not in missing_set)
                 or (tool_name == "savana" and "sv_vcf" not in missing_set and "clonality_input" not in missing_set)
                 or (tool_name in (_SV_CALLER_TOOLS - {"savana"}) and "sv_vcf" not in missing_set)
                 or (tool_name == "bcftools-germline" and "germline_vcf" not in missing_set)
@@ -408,7 +442,7 @@ def build_plan(
         raise ValueError(f"Non-human species {inputs.species!r} requires --transcriptome-fasta for RNA quantification.")
     if not inputs.is_human and inputs.reference_fasta is None and (
         inputs.has_cram_input()
-        or bool(stage_set & ({"minibwa", "bwa-mem2", "minimap2", "mutect2", "strelka2", "bcftools-germline", "hiphase", "longphase", "modkit", "trgt", "sequenza", "star"} | _SV_CALLER_TOOLS))
+        or bool(stage_set & (_DNA_ALIGNER_TOOLS | _SNV_CALLER_TOOLS | _SV_CALLER_TOOLS | {"bcftools-germline", "hiphase", "longphase", "modkit", "trgt", "sequenza", "star"}))
     ):
         raise ValueError(f"Non-human species {inputs.species!r} requires --reference-fasta for CRAM/alignment/calling.")
     if not inputs.is_human and inputs.annotation_gtf is None and "arriba" in stage_set:
@@ -438,10 +472,35 @@ def build_plan(
         notes.append("Sequenza allele-specific copy-number segments (*_segments.txt) will wire into Vaxrank --cn-segments.")
     if "t1k-rna" in stage_set and (bool(stage_set & {"lilac", "t1k-dna"}) or bool(inputs.existing_mhc_alleles)):
         notes.append("t1k-rna will restrict its RNA HLA reference to DNA-typed/supplied patient alleles for CPU speed.")
+    needs_gpu = bool(
+        inputs.use_gpu or any(get_tool(s.tool).runtime_profile == "gpu" for s in stages)
+    )
+    runtime_profile = "gpu" if needs_gpu else "cpu"
+    effective_gpu_type = (inputs.gpu_type or "L4") if needs_gpu else None
+
+    if "mutect2" in stage_set and inputs.mutect2_chromosomes:
+        notes.append(
+            f"Mutect2 will run chromosome-scattered in parallel across {len(inputs.mutect2_chromosomes)} intervals before FilterMutectCalls."
+        )
+    if "deepsomatic" in stage_set:
+        notes.append(
+            f"DeepSomatic will call somatic SNVs/indels ({inputs.deepsomatic_model or 'auto-detected model_type'})."
+        )
+    if "clairs" in stage_set:
+        notes.append(
+            f"ClairS will call paired somatic SNVs/indels ({inputs.clairs_platform or 'auto-detected platform'})."
+        )
     if out_loc.is_cloud:
         notes.append(f"Outputs will sync directly from worker to {out_loc.raw} ({out_loc.scheme.upper()}).")
     if backend_norm != "local":
-        notes.append(f"Remote execution via runplz backend={backend_norm!r} uses CPU-only runtime (gpu=None; ~{peak_ram_gb}G RAM recommended).")
+        if needs_gpu:
+            notes.append(
+                f"Remote execution via runplz backend={backend_norm!r} enables GPU runtime (gpu={effective_gpu_type!r}; ~{peak_ram_gb}G RAM recommended)."
+            )
+        else:
+            notes.append(
+                f"Remote execution via runplz backend={backend_norm!r} uses CPU-only runtime (gpu=None; ~{peak_ram_gb}G RAM recommended)."
+            )
 
     return PipelinePlan(
         inputs=inputs,
@@ -450,6 +509,8 @@ def build_plan(
         output=out_loc,
         preset=preset_norm if use_preset else "custom",
         backend=backend_norm,
+        runtime_profile=runtime_profile,
+        gpu_type=effective_gpu_type,
         high_mem=bool(high_mem),
         max_runtime_seconds=int(max_runtime_seconds),
         recommended_ram_gb=peak_ram_gb,

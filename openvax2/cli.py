@@ -31,7 +31,7 @@ from .manifest import (
     manifest_from_intake,
     save_patient_manifest,
 )
-from .planner import PipelineInputs, build_plan
+from .planner import VALID_DEEPSOMATIC_MODELS, PipelineInputs, build_plan
 from .purity import (
     VALID_CONFLICT_POLICIES,
     detect_purity_conflicts,
@@ -112,6 +112,20 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         choices=list(VALID_MINIMAP2_PRESETS),
         help="Explicit minimap2 -x preset (default: auto-detects map-hifi vs map-ont).",
+    )
+    p_run.add_argument("--gpu", dest="use_gpu", action="store_true", help="Enable GPU acceleration for Parabricks, DeepSomatic, ClairS, or Mutect2.")
+    p_run.add_argument("--gpu-type", default=None, help="GPU model requested when --gpu is enabled (e.g. L4, A100, T4; default: L4).")
+    p_run.add_argument(
+        "--deepsomatic-model",
+        default=None,
+        choices=list(VALID_DEEPSOMATIC_MODELS),
+        help="Explicit DeepSomatic --model_type (default: auto-detects WGS/WES/PACBIO/ONT + tumor-only).",
+    )
+    p_run.add_argument("--clairs-platform", default=None, help="Explicit ClairS --platform (e.g. ont_r10_dorado_sup_5khz, hifi_revio, ilmn).")
+    p_run.add_argument(
+        "--mutect2-chromosomes",
+        default=None,
+        help="Comma-separated chromosome intervals for parallel chromosome-scattered Mutect2 (e.g. chr1,chr2,...,chrX).",
     )
     p_run.add_argument("--tumor-purity", type=float, default=None, help="Tumor purity in [0, 1].")
     p_run.add_argument("--tumor-dna-fastq-1", default=None)
@@ -525,7 +539,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "normal_dna_fastq_1", "normal_dna_fastq_2", "tumor_dna_bam", "normal_dna_bam",
             "rna_fastq_1", "rna_fastq_2", "rna_sra_url", "rna_bam", "reference_fasta",
             "transcriptome_fasta", "annotation_gtf", "star_index", "snp_panel_vcf",
-            "minimap2_preset", "cancer_type", "existing_vcf", "existing_sv_vcf", "existing_germline_vcf",
+            "minimap2_preset", "gpu_type", "deepsomatic_model", "clairs_platform", "cancer_type", "existing_vcf", "existing_sv_vcf", "existing_germline_vcf",
             "existing_rna_bam", "existing_fusions", "existing_mhc_status",
             "existing_gene_expression", "existing_clonality_input",
             "existing_cn_segments", "existing_purity_evidence",
@@ -544,6 +558,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             merged_kwargs["genome_build"] = args.genome_build
         if args.long_reads:
             merged_kwargs["long_reads"] = True
+        if args.use_gpu:
+            merged_kwargs["use_gpu"] = True
+        if args.mutect2_chromosomes:
+            merged_kwargs["mutect2_chromosomes"] = tuple(
+                tok.strip() for tok in args.mutect2_chromosomes.split(",") if tok.strip()
+            )
         if args.allow_rna_purity_proxy:
             merged_kwargs["allow_rna_purity_proxy"] = True
         if args.existing_mhc_alleles:
@@ -584,7 +604,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.output_json:
             print(json.dumps(result.to_dict(), indent=2))
         else:
-            print(f"openvax2 ({plan.preset}) for {plan.inputs.sample} -> {plan.output.raw} [{plan.backend}, CPU-only, ~{plan.recommended_ram_gb}G]:")
+            rt_label = f"GPU={plan.gpu_type}" if plan.runtime_profile == "gpu" else "CPU-only"
+            print(f"openvax2 ({plan.preset}) for {plan.inputs.sample} -> {plan.output.raw} [{plan.backend}, {rt_label}, ~{plan.recommended_ram_gb}G]:")
             for st in plan.stages:
                 print(f"  - {st.tool:<18s} ({st.display_name}): {st.reason}")
             print(f"  Plan:    {result.plan_path}")

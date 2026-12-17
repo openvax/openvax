@@ -288,7 +288,7 @@ def discover_outputs(output_dir: str | Path) -> dict[str, list[Path]]:
                 found["germline_vcf"].append(path)
             elif "purple" in rel_l and "somatic" in name_l:
                 found["clonality"].append(path)
-            elif any(tok in rel_l for tok in ("mutect2", "strelka2", "somatic_snv", "somatic.snvs", "somatic.indels")):
+            elif any(tok in rel_l for tok in ("mutect2", "strelka2", "deepsomatic", "clairs", "somatic_snv", "somatic.snvs", "somatic.indels", "consensus")):
                 found["somatic_vcf"].append(path)
         elif name_l.endswith((".bam", ".cram")):
             if "star" in rel_l or "aligned.sortedbycoord.out.bam" in name_l or "tumor_rna" in name_l:
