@@ -29,7 +29,7 @@ from .registry import (
 )
 
 HUMAN_SPECIES_TOKENS = frozenset({"human", "homo_sapiens", "homo sapiens", "hsapiens", "9606"})
-_SV_CALLER_TOOLS = frozenset({"manta", "delly", "severus", "savana", "nanomonsv", "sniffles2"})
+_SV_CALLER_TOOLS = frozenset({"manta", "delly", "severus", "minisv", "savana", "nanomonsv", "sniffles2"})
 
 
 @dataclass(frozen=True)
@@ -128,6 +128,8 @@ class PipelineInputs:
             slots.add("somatic_vcf")
         if self.existing_sv_vcf:
             slots.add("sv_vcf")
+        if self.existing_germline_vcf:
+            slots.add("germline_vcf")
         return slots
 
     def has_remote_dna_alignment(self) -> bool:
@@ -406,7 +408,7 @@ def build_plan(
         raise ValueError(f"Non-human species {inputs.species!r} requires --transcriptome-fasta for RNA quantification.")
     if not inputs.is_human and inputs.reference_fasta is None and (
         inputs.has_cram_input()
-        or bool(stage_set & ({"minibwa", "bwa-mem2", "minimap2", "mutect2", "strelka2", "bcftools-germline", "sequenza", "star"} | _SV_CALLER_TOOLS))
+        or bool(stage_set & ({"minibwa", "bwa-mem2", "minimap2", "mutect2", "strelka2", "bcftools-germline", "hiphase", "longphase", "modkit", "trgt", "sequenza", "star"} | _SV_CALLER_TOOLS))
     ):
         raise ValueError(f"Non-human species {inputs.species!r} requires --reference-fasta for CRAM/alignment/calling.")
     if not inputs.is_human and inputs.annotation_gtf is None and "arriba" in stage_set:
@@ -420,6 +422,10 @@ def build_plan(
         notes.append("No --annotation-gtf supplied: will auto-download matching human GENCODE/Ensembl GTF for STAR/Arriba.")
     if "arriba" in stage_set and (bool(stage_set & _SV_CALLER_TOOLS) or bool(inputs.existing_sv_vcf)):
         notes.append("DNA somatic SV VCF will be passed into Arriba (-d) to rescue DNA-supported fusions and filter chimeric artifacts.")
+    if "hifiasm" in stage_set and "minisv" in stage_set:
+        notes.append("Heng Li hifiasm diploid normal assembly will feed lh3/minisv multi-reference somatic SV filtering (vg-free).")
+    if "severus" in stage_set and bool(stage_set & {"hiphase", "longphase"}):
+        notes.append("Phased germline VCF and haplotagged BAMs will be passed directly into Severus (--phasing-vcf).")
     if inputs.has_cram_input():
         notes.append("CRAM input detected: samtools slicing/conversion will pass -T <reference_fasta> automatically.")
     if "purple" in stage_set and "lilac" in stage_set:
