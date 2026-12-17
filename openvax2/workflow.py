@@ -274,8 +274,10 @@ class WorkflowSpec:
     def render_summary(self) -> str:
         """Render a concise, readable ASCII overview of all waves, containers, and resources."""
         lines = [
-            f"Workflow {self.name} (patient={self.patient_id}, build={self.genome_build}, "
-            f"backend={self.runtime.backend}, gpu={'on' if self.runtime.use_gpu else 'off'}) -> {self.output_uri}",
+            (
+                f"Workflow {self.name} (patient={self.patient_id}, build={self.genome_build}, "
+                f"backend={self.runtime.backend}, gpu={'on' if self.runtime.use_gpu else 'off'}) -> {self.output_uri}"
+            ),
         ]
         for idx, wave in enumerate(self.execution_waves(), start=1):
             lines.append(f"  Wave {idx} ({len(wave)} parallel stage{'s' if len(wave) != 1 else ''}):")
