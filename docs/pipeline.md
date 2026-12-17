@@ -14,9 +14,11 @@ shared specimen/aliquot tumor purity evidence), and hands off directly to **Vaxr
 | `rna-quant` | ~36 GB | `star`, `arriba`, `t1k-rna`, `piscem` | RNA-only alignment, fusions, MHC RNA ASE, and linear gene TPM |
 | `openvax` | ~36 GB | `minibwa`, `mutect2`, `bcftools-germline`, `manta`, `lilac`, `mhc-baf`, `star`, `arriba`, `t1k-rna`, `piscem` | Full modern short-read upstream pipeline |
 | `openvax-clinical` | ~36 GB | `openvax` + `purple` (AMBER + COBALT + PURPLE) + `trufflepig` | Clinical short-read workflow with DNA + RNA tumor purity evidence and PURPLE CN feeding LILAC |
-| `openvax-longread` | ~24 GB | `minimap2`, `bcftools-germline`, `sniffles2`, `lilac`, `mhc-baf`, `t1k-rna`, `oarfish` | ONT/PacBio long-read somatic SV + coverage-aware RNA TPM |
+| `openvax-longread` | ~24 GB | `minimap2`, `bcftools-germline`, `severus`, `lilac`, `mhc-baf`, `t1k-rna`, `oarfish` | ONT/PacBio long-read breakpoint-graph somatic SVs + coverage-aware RNA TPM |
 
-Additional opt-in tools via `--tools`: `bwa-mem2`, `strelka2`, `delly`, `sequenza` (cross-species
+Additional opt-in tools via `--tools`: `bwa-mem2`, `strelka2`, `delly`, `savana` (paired long-read
+somatic SV + absolute CN/purity), `nanomonsv` (paired long-read somatic SV + LINE-1/viral
+insertions), `sniffles2` (fast long-read SV / tumor-only mosaic), `sequenza` (cross-species
 allele-specific CN segments -> `vaxrank --cn-segments`), `facets` (when `--snp-panel-vcf` is
 supplied), `t1k-dna`, `lohhla`, `star-fusion`, `arcashla`, `kallisto`, `salmon`.
 
@@ -76,9 +78,16 @@ are carried forward automatically into `vaxrank_inputs.json` and `recommended_va
 - **Mutect2 orientation bias filtering:** Automatically collects `--f1r2-tar-gz` and runs
   `LearnReadOrientationModel` -> `FilterMutectCalls --ob-priors` to filter FFPE deamination/OxoG
   artifacts.
-- **Arriba artifact blacklists:** Automatically passes Arriba's bundled build-matched blacklist
-  (`-b`), known fusions (`-k`/`-t`), and protein domains (`-p`) for human (`GRCh37`/`GRCh38`) and
-  mouse (`GRCm38`/`GRCm39`) builds, and decodes CRAM inputs to BAM automatically.
+- **Arriba artifact blacklists & DNA SV `-d` wiring:** Automatically passes Arriba's bundled
+  build-matched blacklist (`-b`), known fusions (`-k`/`-t`), and protein domains (`-p`) for human
+  (`GRCh37`/`GRCh38`) and mouse (`GRCm38`/`GRCm39`) builds, decodes CRAM inputs to BAM
+  automatically, and wires upstream DNA somatic SV VCFs (Manta, DELLY, Severus, SAVANA, nanomonsv,
+  Sniffles2, or `--existing-sv-vcf`) directly into Arriba `-d` to rescue DNA-supported fusions and
+  suppress chimeric artifacts.
+- **Long-read somatic SV calling:** `openvax-longread` defaults to **Severus** (breakpoint-graph
+  somatic SV calling with automatic human VNTR BED filtering), with **SAVANA** (joint somatic SV +
+  CN/purity), **nanomonsv** (somatic SV + LINE-1/viral insertions), and **Sniffles2** (fast /
+  tumor-only mosaic) available via `--tools`.
 - **PURPLE headless execution & LILAC handoff:** Passes `-ref_genome` to AMBER/COBALT for CRAM
   support, `-ref_genome_version 37|38` and `-no_charts` to PURPLE, and feeds
   `*.purple.cnv.gene.tsv` directly into LILAC.

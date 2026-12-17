@@ -16,9 +16,9 @@ It handles raw sequencing inputs across local and cloud storage (`local`, `s3://
 | **BAM & CRAM slicing** | `samtools view -T <ref>` | Remote `.bai` / `.crai` slicing | Sliced MHC/APM BAM |
 | **Somatic SNVs & indels** | `mutect2` (GATK) | `strelka2` | `--vcf` |
 | **Matched germline** | `bcftools-germline` | — | `--germline-vcf` (Isovar cis-phasing) |
-| **Somatic structural variants** | `manta` (short-read) / `sniffles2` (long-read) | `delly` | Repeatable `--vcf` |
-| **Purity / CN / clonality** | — | `purple` (AMBER+COBALT+PURPLE, wires CN into LILAC & emits `purity_evidence.json`), `sequenza` (cross-species CN), `facets` | `--clonality-input`, `--cn-segments`, `--purity-evidence` |
-| **Chimeric RNA & fusions** | `star` (2-pass `--chimSegmentMin 12`) + `arriba` | `star-fusion` | `--bam` (Isovar + SV-RNA), `--fusions` |
+| **Somatic structural variants** | `manta` (short-read) / `severus` (long-read) | `delly`, `savana`, `nanomonsv`, `sniffles2` | Repeatable `--vcf` & Arriba `-d` |
+| **Purity / CN / clonality** | — | `purple` (AMBER+COBALT+PURPLE, wires CN into LILAC & emits `purity_evidence.json`), `sequenza` (cross-species CN), `facets`, `savana` (long-read) | `--clonality-input`, `--cn-segments`, `--purity-evidence` |
+| **Chimeric RNA & fusions** | `star` (2-pass `--chimSegmentMin 12`) + `arriba` (DNA SV `-d` wired) | `star-fusion` | `--bam` (Isovar + SV-RNA), `--fusions` |
 | **MHC typing, DNA LOH & BAF** | Hartwig `lilac` v2.0.1 + `mhc-baf` (`chr6p` + `B2M`) | `t1k-dna`, `lohhla` | `--mhc-alleles-file`, `--mhc-allele-status` |
 | **MHC RNA ASE & APM** | `t1k-rna` (patient-allele-filtered + `TAP1`/`TAP2`) | `arcashla` | Merged into `--mhc-allele-status` |
 | **Bulk linear TPM** | [`piscem`](https://github.com/COMBINE-lab/piscem) + `piscem-infer` (short-read) / [`oarfish`](https://github.com/COMBINE-lab/oarfish) (long-read) | `kallisto`, `salmon` | `--gene-expression` |

@@ -181,10 +181,10 @@ def test_registry_presets_and_modern_2026_defaults():
     assert "manta" in ov_preset.tools
     assert "piscem" in ov_preset.tools
 
-    # Long-read preset uses minimap2 + sniffles2 + oarfish
+    # Long-read preset uses minimap2 + severus + oarfish
     lr_preset = get_preset("openvax-longread")
     assert "minimap2" in lr_preset.tools
-    assert "sniffles2" in lr_preset.tools
+    assert "severus" in lr_preset.tools
     assert "oarfish" in lr_preset.tools
 
 
@@ -218,8 +218,9 @@ def test_planner_cram_cloud_outputs_and_dag_chaining():
     )
     assert plan.output.is_cloud is True
     assert any("sync directly from worker to s3://out-bucket/patient_01" in n for n in plan.notes)
+    assert any("Arriba (-d)" in n for n in plan.notes)
 
-    # Long-read ONT workflow selects minimap2 + sniffles2 + oarfish
+    # Long-read ONT workflow selects minimap2 + severus + oarfish
     lr_plan = build_plan(
         PipelineInputs(
             sample="ONT_01",
@@ -232,7 +233,7 @@ def test_planner_cram_cloud_outputs_and_dag_chaining():
         output="gs://ont-results/ont_01",
         preset="auto",
     )
-    assert lr_plan.tool_names == ("minimap2", "bcftools-germline", "sniffles2", "lilac", "mhc-baf", "t1k-rna", "oarfish")
+    assert lr_plan.tool_names == ("minimap2", "bcftools-germline", "severus", "lilac", "mhc-baf", "t1k-rna", "oarfish")
 
     # Non-human CRAM without reference_fasta must fail loudly
     with pytest.raises(ValueError, match="--reference-fasta"):
@@ -867,3 +868,204 @@ def test_doctor_local_and_remote_cli_report(capsys):
     assert doc_payload["schema"] == "openvax2.doctor_report.v1"
     assert doc_payload["backend"] == "colab"
     assert set(doc_payload["tools_checked"]) == {"lilac", "mhc-baf", "t1k-rna", "piscem"}
+
+
+def test_longread_somatic_sv_callers_planning_rendering_intake_and_assembly(tmp_path):
+    # Intake classifies Severus, SAVANA, and nanomonsv VCFs as existing_sv_vcf
+    for uri in (
+        "s3://lr-bucket/P1/P1.severus.somatic_sv.vcf.gz",
+        "s3://lr-bucket/P1/P1.savana.classified.somatic.vcf",
+        "s3://lr-bucket/P1/P1.nanomonsv.result.vcf",
+    ):
+        rep = classify_clinical_uris([uri])
+        assert rep.slots_dict()["existing_sv_vcf"] == uri
+
+    # Render script with Severus + SAVANA + nanomonsv + Arriba
+    plan_ont = build_plan(
+        PipelineInputs(
+            sample="LR_ONT",
+            tumor_dna_bam="/data/tumor_ont.bam",
+            normal_dna_bam="/data/normal_ont.bam",
+            rna_bam="/data/rna_star.bam",
+            reference_fasta="/refs/GRCh38.fa",
+            annotation_gtf="/refs/gencode.gtf",
+        ),
+        tools=("severus", "savana", "nanomonsv", "arriba"),
+        backend="brev",
+    )
+    assert plan_ont.tool_names == ("severus", "nanomonsv", "savana", "arriba")
+    assert any("Arriba (-d)" in n for n in plan_ont.notes)
+    script = render_runplz_script(plan_ont)
+    ast.parse(script)
+    assert '"--target-bam"' in script and '"--control-bam"' in script and '"--vntr-bed"' in script
+    assert '"--tumour"' in script and '"--normal"' in script and '"--pb"' in script and '"--ont"' in script
+    assert '"parse", "--reference_fasta"' in script and '"--control_prefix"' in script and '"--use_racon"' in script
+    assert 'arriba_cmd.extend(["-d", str(sv_vcf_path)])' in script
+    assert "'severus'" in script and "'savana'" in script and "'nanomonsv'" in script
+    assert "'mafft'" in script and "'racon'" in script
+
+    # Existing SV VCF + Arriba also notes -d wiring
+    plan_ext_sv = build_plan(
+        PipelineInputs(
+            sample="EXT_SV",
+            rna_bam="/data/rna_star.bam",
+            existing_sv_vcf="/data/manta.somaticSV.vcf.gz",
+            annotation_gtf="/refs/gencode.gtf",
+        ),
+        tools=("arriba",),
+        backend="local",
+    )
+    assert any("Arriba (-d)" in n for n in plan_ext_sv.notes)
+
+    # Non-human long-read SV caller requires --reference-fasta
+    with pytest.raises(ValueError, match="--reference-fasta"):
+        build_plan(
+            PipelineInputs(sample="M1", species="mouse", tumor_dna_bam="/data/t.bam", normal_dna_bam="/data/n.bam"),
+            tools=("severus",),
+        )
+
+    # Assembly discovers Severus, SAVANA, and nanomonsv somatic SV VCFs and ignores raw SAVANA VCFs
+    out_dir = tmp_path / "lr_out"
+    (out_dir / "severus").mkdir(parents=True)
+    (out_dir / "severus" / "LR_ONT.severus.somatic_sv.vcf.gz").write_bytes(b"sv1")
+    (out_dir / "savana").mkdir()
+    (out_dir / "savana" / "LR_ONT.savana.somatic_sv.vcf.gz").write_bytes(b"sv2")
+    (out_dir / "savana" / "LR_ONT.raw.vcf").write_bytes(b"ignore")
+    (out_dir / "nanomonsv").mkdir()
+    (out_dir / "nanomonsv" / "LR_ONT.nanomonsv.somatic_sv.vcf.gz").write_bytes(b"sv3")
+
+    assembled = assemble_vaxrank_inputs(out_dir, sample="LR_ONT")
+    vcf_flags = [
+        assembled.recommended_vaxrank_flags[i + 1]
+        for i, tok in enumerate(assembled.recommended_vaxrank_flags)
+        if tok == "--vcf"
+    ]
+    assert len(vcf_flags) == 3
+    assert any("severus.somatic_sv.vcf.gz" in v for v in vcf_flags)
+    assert any("savana.somatic_sv.vcf.gz" in v for v in vcf_flags)
+    assert any("nanomonsv.somatic_sv.vcf.gz" in v for v in vcf_flags)
+    assert not any(".raw.vcf" in v for v in vcf_flags)
+
+    # Doctor checks binaries for all three long-read somatic SV callers
+    from openvax2 import run_doctor
+
+    doc = run_doctor(tools=("severus", "savana", "nanomonsv"), backend="local")
+    assert {"severus", "savana", "nanomonsv", "minimap2", "bcftools", "tabix", "samtools"} <= {
+        c.name for c in doc.checks
+    }
+
+
+def test_local_execution_severus_wires_sv_vcf_into_arriba_d_across_resume(tmp_path, monkeypatch):
+    """Verify upstream SV VCF flows into Arriba -d on initial run AND when upstream SV stage is resumed."""
+    bin_dir = tmp_path / "fake_bin"
+    bin_dir.mkdir()
+    arriba_argv_log = tmp_path / "arriba_argv.jsonl"
+
+    (bin_dir / "severus").write_text(
+        """#!/usr/bin/env python3
+import sys
+from pathlib import Path
+out_dir = Path(sys.argv[sys.argv.index("--out-dir") + 1])
+somatic_dir = out_dir / "somatic_SVs"
+somatic_dir.mkdir(parents=True, exist_ok=True)
+(somatic_dir / "severus_somatic.vcf").write_text(
+    "##fileformat=VCFv4.2\\n#CHROM\\tPOS\\tID\\tREF\\tALT\\tQUAL\\tFILTER\\tINFO\\n",
+    encoding="utf-8",
+)
+(somatic_dir / "breakpoint_clusters_list.tsv").write_text("cluster_id\\tsize\\n", encoding="utf-8")
+""",
+        encoding="utf-8",
+    )
+    (bin_dir / "bcftools").write_text(
+        """#!/usr/bin/env python3
+import shutil, sys
+out_path = sys.argv[sys.argv.index("-o") + 1]
+in_path = sys.argv[-1]
+shutil.copy2(in_path, out_path)
+""",
+        encoding="utf-8",
+    )
+    (bin_dir / "tabix").write_text(
+        """#!/usr/bin/env python3
+import sys
+from pathlib import Path
+Path(sys.argv[-1] + ".tbi").write_bytes(b"tbi")
+""",
+        encoding="utf-8",
+    )
+    (bin_dir / "samtools").write_text(
+        """#!/usr/bin/env python3
+import sys
+from pathlib import Path
+if len(sys.argv) >= 3 and sys.argv[1] == "faidx":
+    Path(sys.argv[2] + ".fai").write_text("chr1\\t100\\t6\\t50\\t51\\n", encoding="utf-8")
+""",
+        encoding="utf-8",
+    )
+    (bin_dir / "arriba").write_text(
+        f"""#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+with open({str(arriba_argv_log)!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(sys.argv[1:]) + "\\n")
+out_tsv = Path(sys.argv[sys.argv.index("-o") + 1])
+out_tsv.write_text("#gene1\\tgene2\\nEML4\\tALK\\n", encoding="utf-8")
+""",
+        encoding="utf-8",
+    )
+    for exe in bin_dir.iterdir():
+        exe.chmod(0o755)
+
+    monkeypatch.setenv("PATH", f"{bin_dir}:{Path('/usr/bin')}:{Path('/bin')}")
+
+    ref_fa = tmp_path / "ref.fa"
+    ref_fa.write_text(">chr1\nACGTACGT\n", encoding="utf-8")
+    (tmp_path / "ref.fa.fai").write_text("chr1\t8\t6\t8\t9\n", encoding="utf-8")
+    gtf = tmp_path / "genes.gtf"
+    gtf.write_text('chr1\ttest\texon\t1\t8\t.\t+\t.\tgene_id "G1";\n', encoding="utf-8")
+    tum_bam = tmp_path / "tumor.bam"
+    norm_bam = tmp_path / "normal.bam"
+    rna_bam = tmp_path / "rna.bam"
+    for p in (tum_bam, norm_bam, rna_bam):
+        p.write_bytes(b"BAM")
+
+    out_dir = tmp_path / "sv_arriba_out"
+    plan = build_plan(
+        PipelineInputs(
+            sample="SV_FUS",
+            species="mouse",  # skips human VNTR network download cleanly in offline test
+            genome_build="GRCm39",
+            tumor_dna_bam=str(tum_bam),
+            normal_dna_bam=str(norm_bam),
+            rna_bam=str(rna_bam),
+            reference_fasta=str(ref_fa),
+            annotation_gtf=str(gtf),
+        ),
+        output=str(out_dir),
+        tools=("severus", "arriba"),
+        backend="local",
+    )
+
+    res1 = run_pipeline(plan, execute=True, resume=True, fail_fast=True)
+    assert res1.returncode == 0
+    expected_sv = out_dir / "severus" / "SV_FUS.severus.somatic_sv.vcf.gz"
+    assert expected_sv.is_file()
+    assert (out_dir / "severus" / "SV_FUS.severus.breakpoint_clusters.tsv").is_file()
+
+    argv_run1 = json.loads(arriba_argv_log.read_text(encoding="utf-8").splitlines()[0])
+    assert "-d" in argv_run1
+    assert argv_run1[argv_run1.index("-d") + 1] == str(expected_sv)
+
+    manifest1 = json.loads((out_dir / "openvax2_manifest.json").read_text(encoding="utf-8"))
+    assert manifest1["stages"]["arriba"]["sv_vcf_used"] == str(expected_sv)
+
+    # Delete ONLY arriba output and re-run with resume=True: severus must resume and STILL wire -d into arriba!
+    (out_dir / "arriba" / "fusions.tsv").unlink()
+    res2 = run_pipeline(plan, execute=True, resume=True, fail_fast=True)
+    assert res2.returncode == 0
+    manifest2 = json.loads((out_dir / "openvax2_manifest.json").read_text(encoding="utf-8"))
+    assert manifest2["stages"]["severus"].get("resumed") is True
+    assert manifest2["stages"]["arriba"].get("resumed") is not True
+    argv_run2 = json.loads(arriba_argv_log.read_text(encoding="utf-8").splitlines()[1])
+    assert "-d" in argv_run2
+    assert argv_run2[argv_run2.index("-d") + 1] == str(expected_sv)

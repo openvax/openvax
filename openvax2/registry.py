@@ -14,9 +14,9 @@
 
 Modern 2026 CPU-first defaults:
 - Short-read DNA alignment: ``minibwa`` (Heng Li, lh3/minibwa) with ``bwa-mem2`` opt-in
-- Long-read DNA alignment & SVs: ``minimap2`` + ``sniffles2``
+- Long-read DNA alignment & somatic SVs: ``minimap2`` + ``severus`` (with ``savana``, ``nanomonsv``, ``sniffles2`` opt-in)
 - Short-read somatic SNVs/indels, germline & SVs: ``mutect2`` / ``strelka2``, ``bcftools-germline``, ``manta`` / ``delly``
-- Chimeric RNA alignment & fusions: ``star`` (2-pass chimeric) + ``arriba``
+- Chimeric RNA alignment & fusions: ``star`` (2-pass chimeric) + ``arriba`` (wired to DNA SVs via ``-d``)
 - MHC typing, DNA LOH, BAF & RNA ASE/APM: ``lilac``, ``mhc-baf``, ``t1k-dna``, ``t1k-rna``
 - Fast Rust bulk RNA quantification: ``piscem`` + ``piscem-infer`` (short-read), ``oarfish`` (long-read), plus ``kallisto`` / ``salmon`` opt-in
 """
@@ -51,6 +51,8 @@ TOOL_RESOURCE_URLS: dict[str, str] = {
     "strelka2_tar": "https://github.com/Illumina/strelka/releases/download/v2.9.10/strelka-2.9.10.centos6_x86_64.tar.bz2",
     "manta_tar": "https://github.com/Illumina/manta/releases/download/v1.6.0/manta-1.6.0.centos6_x86_64.tar.bz2",
     "delly_bin": "https://github.com/dellytools/delly/releases/download/v1.2.6/delly_v1.2.6_linux_x86_64bit",
+    "severus_vntr_grch38": "https://raw.githubusercontent.com/KolmogorovLab/Severus/main/vntrs/human_GRCh38_no_alt_analysis_set.trf.bed",
+    "severus_vntr_grch37": "https://raw.githubusercontent.com/PacificBiosciences/pbsv/master/annotations/human_hs37d5.trf.bed",
     "lilac_jar": "https://github.com/hartwigmedical/hmftools/releases/download/lilac-v2.0.1/lilac_v2.0.1.jar",
     "amber_jar": "https://github.com/hartwigmedical/hmftools/releases/download/amber-v4.0.1/amber_v4.0.1.jar",
     "cobalt_jar": "https://github.com/hartwigmedical/hmftools/releases/download/cobalt-v1.16/cobalt_v1.16.jar",
@@ -221,7 +223,7 @@ TOOLS: dict[str, ToolSpec] = {
         default_in_auto=True,
         execution_order=16,
         recommended_ram_gb=16,
-        summary="Somatic structural variant + large indel calling (somaticSV.vcf.gz, BAM/CRAM) feeding Vaxrank SV-RNA -> repeatable --vcf.",
+        summary="Somatic structural variant + large indel calling (somaticSV.vcf.gz, BAM/CRAM) feeding Arriba -d and Vaxrank SV-RNA -> repeatable --vcf.",
         upstream_url="https://github.com/Illumina/manta",
     ),
     "delly": ToolSpec(
@@ -236,12 +238,57 @@ TOOLS: dict[str, ToolSpec] = {
         default_in_auto=False,
         execution_order=17,
         recommended_ram_gb=16,
-        summary="Paired short-read somatic structural variant calling (DEL/DUP/INV/BND) -> repeatable --vcf.",
+        summary="Paired short-read somatic structural variant calling (DEL/DUP/INV/BND) feeding Arriba -d and Vaxrank -> repeatable --vcf.",
         upstream_url="https://github.com/dellytools/delly",
+    ),
+    "severus": ToolSpec(
+        name="severus",
+        display_name="Severus (long-read somatic SV)",
+        category="somatic_sv",
+        produces=("sv_vcf",),
+        provides_slots=("sv_vcf",),
+        requires_any=(("tumor_dna_bam", "normal_dna_bam"), ("tumor_dna_bam",)),
+        preferred_inputs=("tumor_dna_bam", "normal_dna_bam"),
+        species_support="cross_species",
+        default_in_auto=False,
+        execution_order=17,
+        recommended_ram_gb=16,
+        summary="Breakpoint-graph long-read (ONT/PacBio) somatic SV caller resolving complex cancer rearrangements/chromothripsis -> Arriba -d & repeatable --vcf.",
+        upstream_url="https://github.com/KolmogorovLab/Severus",
+    ),
+    "savana": ToolSpec(
+        name="savana",
+        display_name="SAVANA (long-read somatic SV + CNA, opt-in)",
+        category="somatic_sv",
+        produces=("sv_vcf", "clonality_input"),
+        provides_slots=("sv_vcf", "clonality_input"),
+        requires_any=(("tumor_dna_bam", "normal_dna_bam"),),
+        preferred_inputs=("tumor_dna_bam", "normal_dna_bam"),
+        species_support="cross_species",
+        default_in_auto=False,
+        execution_order=18,
+        recommended_ram_gb=24,
+        summary="Paired long-read (ONT/PacBio) somatic SV + absolute copy-number/purity caller -> Arriba -d & repeatable --vcf.",
+        upstream_url="https://github.com/cortes-ciriano-lab/savana",
+    ),
+    "nanomonsv": ToolSpec(
+        name="nanomonsv",
+        display_name="nanomonsv (long-read somatic SV + MEI, opt-in)",
+        category="somatic_sv",
+        produces=("sv_vcf",),
+        provides_slots=("sv_vcf",),
+        requires_any=(("tumor_dna_bam", "normal_dna_bam"),),
+        preferred_inputs=("tumor_dna_bam", "normal_dna_bam"),
+        species_support="cross_species",
+        default_in_auto=False,
+        execution_order=18,
+        recommended_ram_gb=16,
+        summary="High-precision paired long-read somatic SV + LINE-1 mobile element & viral integration caller -> Arriba -d & repeatable --vcf.",
+        upstream_url="https://github.com/friend1ws/nanomonsv",
     ),
     "sniffles2": ToolSpec(
         name="sniffles2",
-        display_name="Sniffles2 (long-read SV)",
+        display_name="Sniffles2 (long-read SV, opt-in)",
         category="somatic_sv",
         produces=("sv_vcf",),
         provides_slots=("sv_vcf",),
@@ -251,7 +298,7 @@ TOOLS: dict[str, ToolSpec] = {
         default_in_auto=False,
         execution_order=18,
         recommended_ram_gb=16,
-        summary="Long-read (ONT/PacBio) somatic structural variant calling (paired tumor/normal subtraction) -> repeatable --vcf.",
+        summary="Fast long-read (ONT/PacBio) SV calling (paired tumor/normal subtraction or tumor-only mosaic) -> Arriba -d & repeatable --vcf.",
         upstream_url="https://github.com/fritzsedlazeck/Sniffles",
     ),
     # --- 5. Purity / Ploidy / CN / Clonality ---
@@ -379,12 +426,12 @@ TOOLS: dict[str, ToolSpec] = {
         category="rna_fusions",
         produces=("fusions",),
         requires_any=(("rna_bam",),),
-        preferred_inputs=("rna_bam",),
+        preferred_inputs=("rna_bam", "sv_vcf"),
         species_support="cross_species",
         default_in_auto=True,
         execution_order=34,
         recommended_ram_gb=16,
-        summary="Fast RNA gene-fusion detection directly on STAR chimeric BAM -> fusions.tsv (--fusions).",
+        summary="Fast RNA gene-fusion detection directly on STAR chimeric BAM (wires DNA SVs via -d when available) -> fusions.tsv (--fusions).",
         upstream_url="https://github.com/suhrig/arriba",
     ),
     "star-fusion": ToolSpec(
@@ -578,13 +625,13 @@ PRESETS: dict[str, PresetSpec] = {
     "openvax-longread": PresetSpec(
         name="openvax-longread",
         summary=(
-            "Long-read (ONT/PacBio) somatic + RNA workflow: minimap2 (if FASTQ) + Sniffles2 somatic SVs + "
+            "Long-read (ONT/PacBio) somatic + RNA workflow: minimap2 (if FASTQ) + Severus breakpoint-graph somatic SVs + "
             "bcftools matched germline + LILAC + mhc-baf + T1K RNA + oarfish coverage-aware long-read RNA TPM."
         ),
         tools=(
             "minimap2",
             "bcftools-germline",
-            "sniffles2",
+            "severus",
             "lilac",
             "mhc-baf",
             "t1k-rna",
