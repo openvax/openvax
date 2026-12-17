@@ -578,6 +578,9 @@ def test_clinical_preset_sequenza_trufflepig_and_real_purple_rendering():
     ast.parse(script)
     assert "amber_jar" in script and "cobalt_jar" in script and "purple_jar" in script
     assert '"-somatic_vcf"' in script and '"-somatic_sv_vcf"' in script
+    assert '"-no_charts"' in script
+    assert '"--f1r2-tar-gz"' in script and "LearnReadOrientationModel" in script and '"--ob-priors"' in script
+    assert "blacklist_*" in script and "known_fusions_*" in script and "protein_domains_*" in script
     assert "ensure_hmf_resources" in script
     assert '"trufflepig"' in script and '"--no-figures"' in script
     assert "rna_unpaired.fastq.gz" in script  # single-end RNA BAM fix
@@ -845,3 +848,22 @@ Path({str(vaxrank_args_file)!r}).write_text(json.dumps(sys.argv[1:]), encoding="
     manifest2 = json.loads((out_dir / "openvax2_manifest.json").read_text(encoding="utf-8"))
     assert manifest2["stages"]["piscem"].get("resumed") is True
     assert manifest2["stages"]["trufflepig"].get("resumed") is True
+
+
+def test_doctor_local_and_remote_cli_report(capsys):
+    from openvax2 import run_doctor
+
+    rep_local = run_doctor(tools=("piscem", "trufflepig"), backend="local")
+    assert rep_local.backend == "local"
+    assert rep_local.tools_checked == ("piscem", "trufflepig")
+    assert {c.name for c in rep_local.checks} == {"piscem", "piscem-infer", "trufflepig"}
+
+    rep_remote = run_doctor(preset="openvax-clinical", backend="brev")
+    assert rep_remote.backend == "brev"
+    assert all(c.status in ("ok", "auto_fetch") for c in rep_remote.checks)
+
+    assert cli_main(["doctor", "--preset", "mhc-rna", "--backend", "colab", "--json"]) == 0
+    doc_payload = json.loads(capsys.readouterr().out)
+    assert doc_payload["schema"] == "openvax2.doctor_report.v1"
+    assert doc_payload["backend"] == "colab"
+    assert set(doc_payload["tools_checked"]) == {"lilac", "mhc-baf", "t1k-rna", "piscem"}

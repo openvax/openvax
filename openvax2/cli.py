@@ -23,6 +23,7 @@ import sys
 from collections.abc import Sequence
 
 from .assemble import assemble_vaxrank_inputs, build_vaxrank_command, run_vaxrank
+from .doctor import run_doctor
 from .intake import intake_from_sources
 from .planner import PipelineInputs, build_plan
 from .purity import (
@@ -55,6 +56,13 @@ def build_parser() -> argparse.ArgumentParser:
     # presets
     p_presets = sub.add_parser("presets", help="List named workflow presets.")
     p_presets.add_argument("--json", dest="output_json", action="store_true", help="Emit JSON.")
+
+    # doctor
+    p_doc = sub.add_parser("doctor", help="Check local/cloud environment readiness for openvax2 tools and Vaxrank.")
+    p_doc.add_argument("--preset", default="openvax", choices=list(PRESETS))
+    p_doc.add_argument("--tools", default=None, help="Comma-separated tool override to check.")
+    p_doc.add_argument("--backend", default="local", choices=list(VALID_BACKENDS))
+    p_doc.add_argument("--json", dest="output_json", action="store_true", help="Emit JSON.")
 
     # intake
     p_intake = sub.add_parser(
@@ -211,6 +219,28 @@ def main(argv: Sequence[str] | None = None) -> int:
                 tools_s = ", ".join(p.tools) if p.tools else "(inferred from inputs)"
                 print(f"  {p.name:<18s} (~{p.recommended_ram_gb:>2d}G)  {p.summary}")
                 print(f"                     tools: {tools_s}")
+        return 0
+
+    if args.command == "doctor":
+        try:
+            report = run_doctor(preset=args.preset, tools=args.tools, backend=args.backend)
+        except ValueError as exc:
+            print(f"openvax2: error: {exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
+        if args.output_json:
+            print(json.dumps(report.to_dict(), indent=2))
+        else:
+            status_tag = "READY" if report.ready else "NEEDS SETUP"
+            print(f"openvax2 doctor [{status_tag}] (Python {report.python_version}, backend={report.backend}):")
+            print(f"  Tools checked: {', '.join(report.tools_checked)}")
+            for item in report.checks:
+                loc = f" ({item.resolved_path})" if item.resolved_path else ""
+                print(f"  [{item.status:<10s}] {item.name:<28s} {item.detail}{loc}")
+            print("  Optional Python integrations:")
+            for item in report.optional_packages:
+                print(f"  [{item.status:<10s}] {item.name:<28s} {item.detail}")
+            for w in report.warnings:
+                print(f"  Warning: {w}", file=sys.stderr)
         return 0
 
     if args.command == "intake":
