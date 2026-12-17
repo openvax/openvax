@@ -28,6 +28,10 @@ from openvax2 import (
 from openvax2.cli import main as cli_main
 
 
+def _vcf_text(*lines: str) -> str:
+    return "\n".join(lines) + "\n"
+
+
 def test_allele_normalization_and_platform_classification():
     assert normalize_allele("chr1", 100, "ACG", "ATG") == ("chr1", 101, "C", "T")
     assert normalize_allele("chr7", 500, "GAA", "GA") == ("chr7", 500, "GA", "G")
@@ -42,24 +46,24 @@ def test_reconcile_somatic_vcfs_across_four_igi_modalities(tmp_path):
     # 1. Illumina WES (Mutect2 format): shared BRAF V600E (untrimmed representation!) + deep low-VAF subclone
     ilmn_wes = tmp_path / "ilmn_wes.mutect2.vcf"
     ilmn_wes.write_text(
-        "\n".join([
+        _vcf_text(
             "##fileformat=VCFv4.2",
             "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tPT1_TUMOR\tPT1_NORMAL",
             "chr7\t140753335\t.\tCAC\tCTC\t.\tPASS\t.\tGT:AD:AF:DP\t0/1:70,30:0.30:100\t0/0:80,0:0.0:80",
             "chr1\t2000\t.\tG\tA\t.\tPASS\t.\tGT:AD:AF:DP\t0/1:141,9:0.06:150\t0/0:120,0:0.0:120",
-        ]) + "\n",
+        ),
         encoding="utf-8",
     )
 
     # 2. Illumina WGS (Strelka2 format: NORMAL col 0, TUMOR col 1, AU/CU/GU/TU counts)
     ilmn_wgs = tmp_path / "ilmn_wgs.strelka2.vcf"
     ilmn_wgs.write_text(
-        "\n".join([
+        _vcf_text(
             "##fileformat=VCFv4.2",
             "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tNORMAL\tTUMOR",
             "chr7\t140753336\t.\tA\tT\t.\tPASS\t.\tDP:AU:CU:GU:TU\t40:40,40:0,0:0,0:0,0\t50:35,35:0,0:0,0:15,15",
             "chr12\t25245350\t.\tC\tA\t.\tPASS\t.\tDP:AU:CU:GU:TU\t40:0,0:40,40:0,0:0,0\t40:10,10:30,30:0,0:0,0",
-        ]) + "\n",
+        ),
         encoding="utf-8",
     )
 
@@ -67,23 +71,23 @@ def test_reconcile_somatic_vcfs_across_four_igi_modalities(tmp_path):
     pb_wgs = tmp_path / "pb_wgs.deepsomatic.vcf.gz"
     with gzip.open(pb_wgs, "wt", encoding="utf-8") as oh:
         oh.write(
-            "\n".join([
+            _vcf_text(
                 "##fileformat=VCFv4.2",
                 "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tPT1_PB_TUMOR",
                 "chr7\t140753336\t.\tA\tT\t42.0\tPASS\t.\tGT:DP:AD:VAF\t0/1:40:28,12:0.30",
                 "chr22\t19000100\t.\tG\tT\t35.0\tPASS\t.\tGT:DP:AD:VAF\t0/1:32:22,10:0.3125",
-            ]) + "\n"
+            )
         )
 
     # 4. ONT WGS (ClairS VCF): shared BRAF + filtered LowQual call that should be dropped
     ont_wgs = tmp_path / "ont_wgs.clairs.vcf"
     ont_wgs.write_text(
-        "\n".join([
+        _vcf_text(
             "##fileformat=VCFv4.2",
             "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tPT1_ONT",
             "chr7\t140753336\t.\tA\tT\t28.5\tPASS\t.\tGT:AF:DP\t0/1:0.28:36",
             "chr2\t500\t.\tC\tT\t5.0\tLowQual\t.\tGT:AF:DP\t0/1:0.05:20",
-        ]) + "\n",
+        ),
         encoding="utf-8",
     )
 
@@ -148,33 +152,33 @@ def test_reconcile_somatic_vcfs_across_four_igi_modalities(tmp_path):
 def test_reconcile_sv_vcfs_prioritizes_longread_breakpoints(tmp_path):
     pb_severus = tmp_path / "severus.vcf"
     pb_severus.write_text(
-        "\n".join([
+        _vcf_text(
             "##fileformat=VCFv4.2",
             "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO",
             "chr1\t10000\tSEV_DEL_1\tN\t<DEL>\t60\tPASS\tSVTYPE=DEL;END=15000;SVLEN=-5000",
             "chr9\t130854000\tSEV_BND_1\tG\tG[chr22:23290413[\t55\tPASS\tSVTYPE=BND",
             "chr3\t50000\tSEV_INS_1\tA\tACGTACGTACGT\t50\tPASS\tSVTYPE=INS;SVLEN=11",
-        ]) + "\n",
+        ),
         encoding="utf-8",
     )
     pb_minisv = tmp_path / "minisv.vcf"
     pb_minisv.write_text(
-        "\n".join([
+        _vcf_text(
             "##fileformat=VCFv4.2",
             "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO",
             "chr1\t10012\tMSV_DEL_1\tN\t<DEL>\t.\tPASS\tSVTYPE=DEL;END=15010;SVLEN=-4998",
-        ]) + "\n",
+        ),
         encoding="utf-8",
     )
     ilmn_manta = tmp_path / "manta.vcf"
     ilmn_manta.write_text(
-        "\n".join([
+        _vcf_text(
             "##fileformat=VCFv4.2",
             "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO",
             "chr1\t10085\tMANTA_DEL_1\tN\t<DEL>\t40\tPASS\tSVTYPE=DEL;END=15090;SVLEN=-5005",
             "chr9\t130854050\tMANTA_BND_1\tG\tG[chr22:23290450[\t45\tPASS\tSVTYPE=BND",
             "chr5\t80000\tMANTA_DUP_1\tN\t<DUP>\t35\tPASS\tSVTYPE=DUP;END=90000;SVLEN=10000",
-        ]) + "\n",
+        ),
         encoding="utf-8",
     )
 
