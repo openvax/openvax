@@ -52,6 +52,7 @@ class PipelineInputs:
     transcriptome_fasta: str | None = None
     annotation_gtf: str | None = None
     star_index: str | None = None
+    snp_panel_vcf: str | None = None
     long_reads: bool = False
     existing_vcf: str | None = None
     existing_sv_vcf: str | None = None
@@ -62,7 +63,12 @@ class PipelineInputs:
     existing_mhc_status: str | None = None
     existing_gene_expression: str | None = None
     existing_clonality_input: str | None = None
+    existing_cn_segments: str | None = None
+    existing_purity_evidence: str | None = None
     tumor_purity: float | None = None
+    purity_aliquot_id: str | None = None
+    allow_rna_purity_proxy: bool = False
+    cancer_type: str | None = None
 
     def __post_init__(self) -> None:
         sample_clean = re.sub(r"[^A-Za-z0-9._-]+", "_", str(self.sample or "patient").strip())
@@ -107,6 +113,12 @@ class PipelineInputs:
                 slots.add(name)
         if self.existing_rna_bam:
             slots.add("rna_bam")
+        if self.existing_gene_expression:
+            slots.add("gene_expression_table")
+        if self.existing_vcf:
+            slots.add("somatic_vcf")
+        if self.existing_sv_vcf:
+            slots.add("sv_vcf")
         return slots
 
     def has_remote_dna_alignment(self) -> bool:
@@ -141,6 +153,10 @@ class PipelineInputs:
             missing.append("gene_expression_table")
         if not self.existing_clonality_input:
             missing.append("clonality_input")
+        if not self.existing_cn_segments:
+            missing.append("cn_segments")
+        if not self.existing_purity_evidence and self.tumor_purity is None:
+            missing.append("purity_evidence")
         return tuple(missing)
 
     def to_dict(self) -> dict[str, Any]:
@@ -306,6 +322,9 @@ def build_plan(
                     tool_name in ("piscem", "oarfish", "kallisto", "salmon")
                     and "gene_expression_table" not in missing_set
                 )
+                or (tool_name == "sequenza" and "cn_segments" not in missing_set and "purity_evidence" not in missing_set)
+                or (tool_name == "purple" and "clonality_input" not in missing_set and "purity_evidence" not in missing_set)
+                or (tool_name == "trufflepig" and bool(inputs.existing_purity_evidence))
             ):
                 continue
 
@@ -377,13 +396,15 @@ def build_plan(
         raise ValueError(f"Non-human species {inputs.species!r} requires --transcriptome-fasta for RNA quantification.")
     if not inputs.is_human and inputs.reference_fasta is None and (
         inputs.has_cram_input()
-        or bool(stage_set & {"minibwa", "bwa-mem2", "minimap2", "mutect2", "strelka2", "bcftools-germline", "manta", "delly", "sniffles2", "star"})
+        or bool(stage_set & {"minibwa", "bwa-mem2", "minimap2", "mutect2", "strelka2", "bcftools-germline", "manta", "delly", "sniffles2", "sequenza", "star"})
     ):
         raise ValueError(f"Non-human species {inputs.species!r} requires --reference-fasta for CRAM/alignment/calling.")
     if not inputs.is_human and inputs.annotation_gtf is None and "arriba" in stage_set:
         raise ValueError(f"Non-human species {inputs.species!r} requires --annotation-gtf for Arriba fusion calling.")
     if "lilac" in stage_set and inputs.genome_build not in VALID_GENOME_BUILDS:
         raise ValueError(f"LILAC requires genome_build in {VALID_GENOME_BUILDS}; got {inputs.genome_build!r}")
+    if "purple" in stage_set and inputs.genome_build not in VALID_GENOME_BUILDS:
+        raise ValueError(f"PURPLE requires genome_build in {VALID_GENOME_BUILDS}; got {inputs.genome_build!r}")
 
     if inputs.is_human and inputs.annotation_gtf is None and (stage_set & {"arriba", "star"}):
         notes.append("No --annotation-gtf supplied: will auto-download matching human GENCODE/Ensembl GTF for STAR/Arriba.")
@@ -391,6 +412,12 @@ def build_plan(
         notes.append("CRAM input detected: samtools slicing/conversion will pass -T <reference_fasta> automatically.")
     if "purple" in stage_set and "lilac" in stage_set:
         notes.append("PURPLE gene copy-number output will be passed into LILAC (-gene_copy_number).")
+    if "purple" in stage_set and "trufflepig" in stage_set:
+        notes.append("PURPLE DNA purity and Trufflepig RNA purity will be merged into a single multi-assay purity_evidence.json without averaging.")
+    elif "trufflepig" in stage_set:
+        notes.append("Trufflepig will emit RNA-derived purity evidence (*-purity-evidence.json, openvax2.purity_evidence.v1).")
+    if "sequenza" in stage_set:
+        notes.append("Sequenza allele-specific copy-number segments (*_segments.txt) will wire into Vaxrank --cn-segments.")
     if "t1k-rna" in stage_set and (bool(stage_set & {"lilac", "t1k-dna"}) or bool(inputs.existing_mhc_alleles)):
         notes.append("t1k-rna will restrict its RNA HLA reference to DNA-typed/supplied patient alleles for CPU speed.")
     if out_loc.is_cloud:
