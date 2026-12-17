@@ -25,6 +25,12 @@ from collections.abc import Sequence
 from .assemble import assemble_vaxrank_inputs, build_vaxrank_command, run_vaxrank
 from .doctor import run_doctor
 from .intake import intake_from_sources
+from .manifest import (
+    VALID_MINIMAP2_PRESETS,
+    load_patient_manifest,
+    manifest_from_intake,
+    save_patient_manifest,
+)
 from .planner import PipelineInputs, build_plan
 from .purity import (
     VALID_CONFLICT_POLICIES,
@@ -73,6 +79,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_intake.add_argument("--sample", default=None, help="Optional sample name override.")
     p_intake.add_argument("--pdf-password", default=None, help="Password for encrypted clinical PDFs.")
     p_intake.add_argument("--output", "-o", default=None, help="Write JSON intake report to this path.")
+    p_intake.add_argument(
+        "--manifest-out",
+        default=None,
+        help="Write a multi-modality PatientManifest JSON (openvax2.patient_manifest.v1) to this path.",
+    )
     p_intake.add_argument("--json", dest="output_json", action="store_true", help="Print JSON report.")
 
     # run
@@ -80,12 +91,21 @@ def build_parser() -> argparse.ArgumentParser:
         "run",
         help="Plan, render, and optionally execute an openvax2 pipeline via runplz or locally.",
     )
+    p_run.add_argument("--manifest", default=None, help="Multi-modality PatientManifest JSON/YAML file.")
+    p_run.add_argument("--dna-modality", default=None, help="Select DNA modality from --manifest (e.g. illumina_wgs, pacbio_hifi_wgs, ont_wgs).")
+    p_run.add_argument("--rna-modality", default=None, help="Select RNA modality from --manifest (e.g. illumina_bulk_rna, pacbio_hifi_scrna).")
     p_run.add_argument("--intake", nargs="+", default=None, metavar="SRC", help="Vendor PDF(s), manifest(s), dirs, or URIs to auto-classify.")
     p_run.add_argument("--pdf-password", default=None, help="Password for encrypted clinical PDFs passed to --intake.")
     p_run.add_argument("--sample", default=None, help="Sample identifier.")
     p_run.add_argument("--species", default="human", help="Host species (default: %(default)s).")
     p_run.add_argument("--genome-build", default="GRCh38", help="Reference build: GRCh37 or GRCh38 (default: %(default)s).")
     p_run.add_argument("--long-reads", action="store_true", help="Use long-read aligner/SV/RNA quant (minimap2 + severus + oarfish).")
+    p_run.add_argument(
+        "--minimap2-preset",
+        default=None,
+        choices=list(VALID_MINIMAP2_PRESETS),
+        help="Explicit minimap2 -x preset (default: auto-detects map-hifi vs map-ont).",
+    )
     p_run.add_argument("--tumor-purity", type=float, default=None, help="Tumor purity in [0, 1].")
     p_run.add_argument("--tumor-dna-fastq-1", default=None)
     p_run.add_argument("--tumor-dna-fastq-2", default=None)
@@ -245,6 +265,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "intake":
         report = intake_from_sources(args.sources, sample=args.sample, pdf_password=args.pdf_password)
+        if args.manifest_out:
+            manifest = manifest_from_intake(report, patient_id=args.sample)
+            save_patient_manifest(manifest, args.manifest_out)
         if args.output:
             from pathlib import Path
 
@@ -389,16 +412,28 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "run":
         merged_kwargs: dict = {}
+        if args.manifest:
+            try:
+                patient_manifest = load_patient_manifest(args.manifest)
+                projected = patient_manifest.to_pipeline_inputs(
+                    dna_modality=args.dna_modality,
+                    rna_modality=args.rna_modality,
+                )
+            except (OSError, ValueError, TypeError, ImportError) as exc:
+                print(f"openvax2: error: {exc}", file=sys.stderr)
+                raise SystemExit(2) from exc
+            merged_kwargs.update(projected.to_dict())
+            merged_kwargs["existing_mhc_alleles"] = tuple(merged_kwargs.get("existing_mhc_alleles") or ())
         if args.intake:
             intake_report = intake_from_sources(args.intake, sample=args.sample, pdf_password=args.pdf_password)
             merged_kwargs.update(intake_report.slots_dict())
 
         explicit_fields = (
-            "sample", "species", "genome_build", "tumor_dna_fastq_1", "tumor_dna_fastq_2",
+            "sample", "tumor_dna_fastq_1", "tumor_dna_fastq_2",
             "normal_dna_fastq_1", "normal_dna_fastq_2", "tumor_dna_bam", "normal_dna_bam",
             "rna_fastq_1", "rna_fastq_2", "rna_sra_url", "rna_bam", "reference_fasta",
             "transcriptome_fasta", "annotation_gtf", "star_index", "snp_panel_vcf",
-            "cancer_type", "existing_vcf", "existing_sv_vcf", "existing_germline_vcf",
+            "minimap2_preset", "cancer_type", "existing_vcf", "existing_sv_vcf", "existing_germline_vcf",
             "existing_rna_bam", "existing_fusions", "existing_mhc_status",
             "existing_gene_expression", "existing_clonality_input",
             "existing_cn_segments", "existing_purity_evidence",
@@ -408,6 +443,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             val = getattr(args, field_name)
             if val is not None:
                 merged_kwargs[field_name] = val
+        if not args.manifest:
+            merged_kwargs["species"] = args.species
+            merged_kwargs["genome_build"] = args.genome_build
+        elif args.species != "human":
+            merged_kwargs["species"] = args.species
+        if args.manifest and args.genome_build != "GRCh38":
+            merged_kwargs["genome_build"] = args.genome_build
         if args.long_reads:
             merged_kwargs["long_reads"] = True
         if args.allow_rna_purity_proxy:

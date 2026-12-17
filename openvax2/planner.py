@@ -55,6 +55,7 @@ class PipelineInputs:
     star_index: str | None = None
     snp_panel_vcf: str | None = None
     long_reads: bool = False
+    minimap2_preset: str | None = None
     existing_vcf: str | None = None
     existing_sv_vcf: str | None = None
     existing_germline_vcf: str | None = None
@@ -91,6 +92,13 @@ class PipelineInputs:
 
         if self.tumor_purity is not None and not (0.0 <= float(self.tumor_purity) <= 1.0):
             raise ValueError(f"tumor_purity must be in [0.0, 1.0]; got {self.tumor_purity!r}")
+
+        if self.minimap2_preset is not None:
+            valid_mm = ("map-ont", "map-hifi", "lr:hq", "sr", "splice", "splice:hq")
+            mm_clean = str(self.minimap2_preset).strip()
+            if mm_clean not in valid_mm:
+                raise ValueError(f"Unknown minimap2_preset {self.minimap2_preset!r}; choose from: {', '.join(valid_mm)}")
+            object.__setattr__(self, "minimap2_preset", mm_clean)
 
     @property
     def is_human(self) -> bool:

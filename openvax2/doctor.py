@@ -29,6 +29,8 @@ _TOOL_BINARIES: dict[str, tuple[tuple[str, bool], ...]] = {
     "minibwa": (("minibwa", True), ("samtools", False)),
     "bwa-mem2": (("bwa-mem2", True), ("samtools", False)),
     "minimap2": (("minimap2", True), ("samtools", False)),
+    "chopper": (("chopper", True),),
+    "cramino": (("cramino", True),),
     "mutect2": (("gatk", True), ("java", False), ("samtools", False)),
     "strelka2": (("configureStrelkaSomaticWorkflow.py", True), ("python2", False), ("samtools", False)),
     "bcftools-germline": (("bcftools", False), ("tabix", False)),

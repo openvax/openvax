@@ -248,6 +248,7 @@ def discover_outputs(output_dir: str | Path) -> dict[str, list[Path]]:
         "oarfish": [],
         "kallisto": [],
         "salmon": [],
+        "qc": [],
     }
     for path in sorted(root.rglob("*")):
         if not path.is_file():
@@ -303,6 +304,8 @@ def discover_outputs(output_dir: str | Path) -> dict[str, list[Path]]:
             found["cn_segments"].append(path)
         elif any(tok in name_l for tok in ("facets", "purple.cnv.somatic")) and name_l.endswith((".tsv", ".csv")):
             found["clonality"].append(path)
+        elif name_l.endswith((".cramino.txt", ".cramino.tsv")):
+            found["qc"].append(path)
     return found
 
 
