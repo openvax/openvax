@@ -1,0 +1,281 @@
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Tests for declarative WorkflowSpec IR, multi-container runplz compiler, and Slurm/Modal/GCP configs."""
+
+from __future__ import annotations
+
+import ast
+import json
+from pathlib import Path
+
+import pytest
+
+from openvax2 import (
+    WORKFLOW_SPEC_SCHEMA,
+    AssayInput,
+    BackendRuntimeConfig,
+    PatientManifest,
+    ResourceProfile,
+    StageSpec,
+    WorkflowSpec,
+    compile_manifest_to_workflow,
+    load_workflow_spec,
+    render_multicontainer_runplz_script,
+    render_nextflow_slurm_config,
+    save_patient_manifest,
+    save_workflow_spec,
+)
+from openvax2.cli import main as cli_main
+
+
+def _igi_multimodal_manifest() -> PatientManifest:
+    return PatientManifest(
+        patient_id="IGI_7MOD",
+        genome_build="GRCh38",
+        cancer_type="LUAD",
+        reference_fasta="gs://igi-refs/GRCh38.fa",
+        annotation_gtf="gs://igi-refs/gencode.v46.gtf",
+        assays=(
+            AssayInput(
+                assay_id="ilmn_wes_t",
+                platform="illumina",
+                assay_type="wes",
+                role="tumor",
+                fastq_1="gs://igi/wes_t_R1.fq.gz",
+                fastq_2="gs://igi/wes_t_R2.fq.gz",
+            ),
+            AssayInput(
+                assay_id="ilmn_wes_n",
+                platform="illumina",
+                assay_type="wes",
+                role="normal",
+                fastq_1="gs://igi/wes_n_R1.fq.gz",
+                fastq_2="gs://igi/wes_n_R2.fq.gz",
+            ),
+            AssayInput(
+                assay_id="ilmn_wgs_t",
+                platform="illumina",
+                assay_type="wgs",
+                role="tumor",
+                bam="gs://igi/wgs_t.cram",
+            ),
+            AssayInput(
+                assay_id="ilmn_wgs_n",
+                platform="illumina",
+                assay_type="wgs",
+                role="normal",
+                bam="gs://igi/wgs_n.cram",
+            ),
+            AssayInput(
+                assay_id="ont_wgs_t",
+                platform="ont",
+                assay_type="wgs",
+                role="tumor",
+                fastq_1="gs://igi/ont_t.fq.gz",
+            ),
+            AssayInput(
+                assay_id="ont_wgs_n",
+                platform="ont",
+                assay_type="wgs",
+                role="normal",
+                fastq_1="gs://igi/ont_n.fq.gz",
+            ),
+            AssayInput(
+                assay_id="pb_wgs_t",
+                platform="pacbio_hifi",
+                assay_type="wgs",
+                role="tumor",
+                fastq_1="gs://igi/pb_hifi_t.fq.gz",
+            ),
+            AssayInput(
+                assay_id="pb_wgs_n",
+                platform="pacbio_hifi",
+                assay_type="wgs",
+                role="normal",
+                fastq_1="gs://igi/pb_hifi_n.fq.gz",
+            ),
+            AssayInput(
+                assay_id="ilmn_bulk_rna",
+                platform="illumina",
+                assay_type="bulk_rna",
+                role="tumor",
+                fastq_1="gs://igi/rna_R1.fq.gz",
+                fastq_2="gs://igi/rna_R2.fq.gz",
+            ),
+            AssayInput(
+                assay_id="ilmn_10x_scrna",
+                platform="illumina",
+                assay_type="scrna",
+                role="tumor",
+                fastq_1="gs://igi/10x_R1.fq.gz",
+                fastq_2="gs://igi/10x_R2.fq.gz",
+            ),
+            AssayInput(
+                assay_id="pb_kinnex_scrna",
+                platform="pacbio_hifi",
+                assay_type="scrna",
+                role="tumor",
+                bam="gs://igi/kinnex_scrna.bam",
+            ),
+        ),
+    )
+
+
+def test_workflow_spec_dag_validation_and_cycle_rejection():
+    with pytest.raises(ValueError, match="dependency cycle"):
+        WorkflowSpec(
+            name="cyclic",
+            patient_id="P1",
+            stages=(
+                StageSpec(stage_id="a", tool="t1", container_image="ubuntu:22.04", depends_on=("b",)),
+                StageSpec(stage_id="b", tool="t2", container_image="ubuntu:22.04", depends_on=("a",)),
+            ),
+        )
+
+    with pytest.raises(ValueError, match="unknown stage"):
+        WorkflowSpec(
+            name="missing_dep",
+            patient_id="P1",
+            stages=(
+                StageSpec(stage_id="a", tool="t1", container_image="ubuntu:22.04", depends_on=("ghost",)),
+            ),
+        )
+
+
+def test_compile_seven_modalities_cpu_slurm_and_gpu_modal(tmp_path):
+    manifest = _igi_multimodal_manifest()
+
+    # 1. CPU Slurm + Heng Li hifiasm/minisv: Mutect2 scattered by chromosome, realistic RAM caps
+    wf_slurm = compile_manifest_to_workflow(
+        manifest,
+        output="/work/users/igi/PT01",
+        runtime=BackendRuntimeConfig(
+            backend="slurm",
+            slurm_partition="general",
+            slurm_gpu_partition="l40-gpu",
+            slurm_runtime="apptainer",
+            shared_fs_root="/work/users/igi",
+            use_gpu=False,
+        ),
+        scatter_chromosomes=("chr1", "chr17", "chr6"),
+        include_hifiasm_minisv=True,
+    )
+    waves = wf_slurm.execution_waves()
+    assert len(waves) >= 3
+    assert waves[-1][0].stage_id == "assemble_vaxrank"
+
+    by_id = wf_slurm.stage_map()
+    assert by_id["snv_illumina_wgs"].tool == "mutect2"
+    assert by_id["snv_illumina_wgs"].is_scattered is True
+    assert by_id["snv_illumina_wgs"].scatter_items == ("chr1", "chr17", "chr6")
+    assert by_id["snv_ont_wgs"].tool == "clairs"
+    assert by_id["snv_pacbio_hifi_wgs"].tool == "deepsomatic"
+    assert by_id["sv_severus_pacbio_hifi_wgs"].container_image == "ajslee/severus:1.1"
+    assert "purple_illumina_wgs" in by_id
+    assert "lilac_illumina_wgs" in by_id
+    assert "purple_illumina_wgs" in by_id["lilac_illumina_wgs"].depends_on
+    assert any("severus" in d for d in by_id["arriba_ilmn_bulk_rna"].depends_on)
+    assert by_id["hifiasm_normal_pacbio_hifi_wgs"].tool == "hifiasm"
+    assert by_id["minisv_pacbio_hifi_wgs"].tool == "minisv"
+    assert by_id["simpleaf_ilmn_10x_scrna"].resources.min_memory_gb == 8
+    # Only isolated PacBio Kinnex isoseq stage requests high RAM (~80 GB)
+    assert by_id["isoseq_pb_kinnex_scrna"].resources.min_memory_gb == 80
+    assert by_id["oarfish_pb_kinnex_scrna"].resources.min_memory_gb == 12
+    assert by_id["pbfusion_pb_kinnex_scrna"].container_image == "ajslee/pbfusion:0.5.1"
+
+    # JSON save/reload roundtrip
+    spec_path = save_workflow_spec(wf_slurm, tmp_path / "wf.json")
+    reloaded = load_workflow_spec(spec_path)
+    assert reloaded.to_dict()["schema"] == WORKFLOW_SPEC_SCHEMA
+    assert reloaded.stage_map().keys() == by_id.keys()
+
+    # Multi-container runplz script parses as valid Python & uses SlurmConfig + .map()
+    script_slurm = render_multicontainer_runplz_script(wf_slurm)
+    ast.parse(script_slurm)
+    assert "SlurmConfig(runtime='apptainer', partition='general')" in script_slurm
+    assert "stage_snv_illumina_wgs.map(['chr1', 'chr17', 'chr6'])" in script_slurm
+    assert "Image.from_registry('ajslee/severus:1.1')" in script_slurm
+    assert "Image.from_registry('ajslee/hifiasm:0.25.0-r726')" in script_slurm
+    assert "Wave 1" in wf_slurm.render_summary()
+
+    # Right-sized Nextflow Slurm config stays lean (no 192-384 GB CPU reservations)
+    nf_cfg = render_nextflow_slurm_config(wf_slurm)
+    assert "executor = 'slurm'" in nf_cfg
+    assert "container = 'docker://ajslee/severus:1.1'" in nf_cfg
+    assert "192.GB" not in nf_cfg
+
+    # 2. GPU Modal mode routes Parabricks/DeepSomatic/ClairS to GPU shapes + Modal Volume
+    wf_gpu = compile_manifest_to_workflow(
+        manifest,
+        output="gs://igi-out/PT01",
+        runtime=BackendRuntimeConfig(
+            backend="modal",
+            modal_volume="igi-neoantigen-out",
+            use_gpu=True,
+            gpu_model="L4",
+        ),
+    )
+    gpu_by_id = wf_gpu.stage_map()
+    assert gpu_by_id["align_illumina_wes"].tool == "parabricks"
+    assert gpu_by_id["align_illumina_wes"].resources.gpu == "L4"
+    assert gpu_by_id["snv_illumina_wgs"].tool == "deepsomatic"
+    assert gpu_by_id["snv_illumina_wgs"].resources.gpu == "L4"
+    assert gpu_by_id["snv_ont_wgs"].resources.gpu == "L4"
+    # CPU-only tools stay gpu=None even in GPU mode!
+    assert gpu_by_id["sv_severus_ont_wgs"].resources.gpu is None
+    assert gpu_by_id["piscem_ilmn_bulk_rna"].resources.gpu is None
+
+    script_modal = render_multicontainer_runplz_script(wf_gpu)
+    ast.parse(script_modal)
+    assert "ModalConfig()" in script_modal
+    assert 'volumes={"/out": \'igi-neoantigen-out\'}' in script_modal
+    assert "gpu='L4'" in script_modal
+    assert "gpu=None" in script_modal
+
+
+def test_workflow_build_cli_gcp_and_slurm(tmp_path, capsys):
+    manifest_file = save_patient_manifest(_igi_multimodal_manifest(), tmp_path / "pt.manifest.json")
+    out_slurm = tmp_path / "wf_slurm"
+    rc = cli_main([
+        "workflow", "build",
+        "--manifest", str(manifest_file),
+        "--backend", "slurm",
+        "--slurm-partition", "general",
+        "--gpu",
+        "--hifiasm-minisv",
+        "--output", str(out_slurm),
+        "--json",
+    ])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert Path(payload["workflow_spec_path"]).is_file()
+    assert Path(payload["runplz_script_path"]).is_file()
+    nf_path = Path(payload["nextflow_slurm_config_path"])
+    assert nf_path.is_file()
+    assert "--gres=gpu:l4:1" in nf_path.read_text(encoding="utf-8")
+
+    # GCP backend renders GcpConfig cleanly
+    out_gcp = tmp_path / "wf_gcp"
+    rc2 = cli_main([
+        "workflow", "build",
+        "--manifest", str(manifest_file),
+        "--backend", "gcp",
+        "--gcp-project", "igi-cancer-prod",
+        "--gcp-zone", "us-central1-a",
+        "--output", str(out_gcp),
+    ])
+    assert rc2 == 0
+    gcp_script = (out_gcp / "openvax2-igi_7mod.py").read_text(encoding="utf-8")
+    ast.parse(gcp_script)
+    assert "GcpConfig(project='igi-cancer-prod', zone='us-central1-a')" in gcp_script
+    assert ResourceProfile(min_cpu=4, min_memory_gb=16).uses_gpu is False
