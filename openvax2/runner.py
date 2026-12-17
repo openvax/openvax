@@ -142,21 +142,21 @@ def _required_image_packages(plan: PipelinePlan) -> tuple[list[str], list[str]]:
 
     if tools & {
         "minibwa", "bwa-mem2", "minimap2", "mutect2", "strelka2", "bcftools-germline",
-        "manta", "delly", "severus", "savana", "nanomonsv", "sniffles2", "facets",
-        "sequenza", "purple", "lilac", "t1k-dna", "mhc-baf", "lohhla", "star",
-        "arriba", "arcashla", "oarfish",
+        "hiphase", "longphase", "manta", "delly", "severus", "minisv", "savana",
+        "nanomonsv", "sniffles2", "modkit", "trgt", "facets", "sequenza", "purple",
+        "lilac", "t1k-dna", "mhc-baf", "lohhla", "star", "arriba", "arcashla", "oarfish",
     } or plan.inputs.rna_bam or plan.inputs.existing_rna_bam:
         apt.append("samtools")
     if tools & {
         "bcftools-germline", "mhc-baf", "delly", "strelka2", "manta", "mutect2",
-        "severus", "savana", "nanomonsv", "sniffles2", "sequenza",
+        "hiphase", "longphase", "severus", "minisv", "savana", "nanomonsv", "sniffles2", "sequenza",
     }:
         apt.extend(["bcftools", "tabix"])
     if "mhc-baf" in tools:
         pip.append("pysam")
     if tools & {"lilac", "purple", "mutect2"}:
         apt.append("default-jre-headless")
-    if tools & {"minibwa", "t1k-dna", "t1k-rna"}:
+    if tools & {"minibwa", "hifiasm", "minisv", "t1k-dna", "t1k-rna"}:
         apt.extend(["git", "build-essential", "zlib1g-dev", "perl"])
     if tools & {"piscem", "oarfish", "chopper", "cramino"}:
         apt.extend(["git", "build-essential", "cmake", "pkg-config", "libssl-dev", "zlib1g-dev", "cargo", "rustc"])
@@ -391,6 +391,60 @@ def _stage_blocks_for_plan(tools: set[str]) -> str:
             record_stage_error("cramino", exc)
 ''')
 
+    if "hifiasm" in tools:
+        blocks.append('''
+    # --- Stage: hifiasm (Heng Li) diploid personal matched-normal assembly (vg-free) ---
+    if "hifiasm" in stages and inputs.get("normal_dna_fastq_1"):
+        if stage_already_done("hifiasm"):
+            personal_normal_fa = stage_resumed_output("hifiasm", (".fa", ".fasta")) or personal_normal_fa
+        else:
+            st_t0 = time.time()
+            try:
+                norm_fq = fetch_local(inputs["normal_dna_fastq_1"], work_dir)
+                hf_bin = shutil.which("hifiasm")
+                if hf_bin is None:
+                    hf_dir = work_dir / "hifiasm"
+                    if not (hf_dir / "hifiasm").exists():
+                        run_cmd(["git", "clone", "--depth", "1", RESOURCE_URLS["hifiasm_repo"], str(hf_dir)])
+                        run_cmd(["make", f"-j{ncpu}"], cwd=hf_dir)
+                    hf_bin = str(hf_dir / "hifiasm")
+                hf_run = work_dir / "hifiasm_run"
+                hf_run.mkdir(exist_ok=True)
+                asm_pref = hf_run / f"{sample}_normal.asm"
+                hf_cmd = [hf_bin, "-o", str(asm_pref), "-t", str(ncpu)]
+                fq_low = str(inputs["normal_dna_fastq_1"]).lower()
+                if inputs.get("minimap2_preset") == "map-ont" or (
+                    any(tok in fq_low for tok in ("ont", "nanopore", "promethion", "dorado"))
+                    and not any(tok in fq_low for tok in ("pacbio", "hifi", "revio"))
+                ):
+                    hf_cmd.append("--ont")
+                hf_cmd.append(str(norm_fq))
+                run_cmd(hf_cmd)
+                hf_out = out_dir / "hifiasm"
+                hf_out.mkdir(exist_ok=True)
+                diploid_fa = hf_out / f"{sample}.normal.diploid.fa"
+                gfas = sorted(hf_run.glob(f"{sample}_normal.asm*.p_ctg.gfa")) or sorted(hf_run.glob("*.gfa"))
+                if not gfas:
+                    raise RuntimeError(f"hifiasm produced no GFA contigs under {hf_run}")
+                n_contigs = 0
+                with open(diploid_fa, "w", encoding="utf-8") as oh:
+                    for gfa in gfas:
+                        hap_tag = gfa.stem.replace(".", "_")
+                        with open(gfa, encoding="utf-8") as fh:
+                            for line in fh:
+                                if line.startswith("S\\t"):
+                                    cols = line.rstrip("\\n").split("\\t")
+                                    if len(cols) >= 3 and cols[2] and cols[2] != "*":
+                                        oh.write(f">{hap_tag}_{cols[1]}\\n{cols[2]}\\n")
+                                        n_contigs += 1
+                if n_contigs == 0:
+                    raise RuntimeError(f"hifiasm GFA files under {hf_run} contained no sequence records")
+                personal_normal_fa = diploid_fa
+                manifest["stages"]["hifiasm"] = {"status": "ok", "elapsed_s": round(time.time() - st_t0, 1), "n_contigs": n_contigs, "outputs": [str(diploid_fa.relative_to(out_dir))]}
+            except Exception as exc:
+                record_stage_error("hifiasm", exc)
+''')
+
     if "mutect2" in tools:
         blocks.append('''
     # --- Stage: GATK Mutect2 somatic SNV + indel calling (supports BAM & CRAM) ---
@@ -483,20 +537,112 @@ def _stage_blocks_for_plan(tools: set[str]) -> str:
     if "bcftools-germline" in tools:
         blocks.append('''
     # --- Stage: Matched normal germline calling (BAM or CRAM) ---
-    if "bcftools-germline" in stages and norm_full_bam is not None and not stage_already_done("bcftools-germline"):
-        st_t0 = time.time()
-        try:
-            ref_fa = ensure_reference_fasta(genome_build, inputs.get("reference_fasta"), work_dir)
-            germ_dir = out_dir / "germline"
-            germ_dir.mkdir(exist_ok=True)
-            germ_vcf = germ_dir / f"{sample}.germline.vcf.gz"
-            run_cmd(
-                f"bcftools mpileup --threads {ncpu} -f {shlex.quote(str(ref_fa))} -q 20 -Q 20 -a FORMAT/AD,FORMAT/DP -Ou {shlex.quote(str(norm_full_bam))} "
-                f"| bcftools call --threads {ncpu} -mv -Oz -o {shlex.quote(str(germ_vcf))} && tabix -p vcf {shlex.quote(str(germ_vcf))}"
-            )
-            manifest["stages"]["bcftools-germline"] = {"status": "ok", "elapsed_s": round(time.time() - st_t0, 1), "outputs": [str(germ_vcf.relative_to(out_dir))]}
-        except Exception as exc:
-            record_stage_error("bcftools-germline", exc)
+    if "bcftools-germline" in stages and norm_full_bam is not None:
+        if stage_already_done("bcftools-germline"):
+            germline_vcf_path = stage_resumed_output("bcftools-germline", (".vcf.gz", ".vcf")) or germline_vcf_path
+        else:
+            st_t0 = time.time()
+            try:
+                ref_fa = ensure_reference_fasta(genome_build, inputs.get("reference_fasta"), work_dir)
+                germ_dir = out_dir / "germline"
+                germ_dir.mkdir(exist_ok=True)
+                germ_vcf = germ_dir / f"{sample}.germline.vcf.gz"
+                run_cmd(
+                    f"bcftools mpileup --threads {ncpu} -f {shlex.quote(str(ref_fa))} -q 20 -Q 20 -a FORMAT/AD,FORMAT/DP -Ou {shlex.quote(str(norm_full_bam))} "
+                    f"| bcftools call --threads {ncpu} -mv -Oz -o {shlex.quote(str(germ_vcf))} && tabix -p vcf {shlex.quote(str(germ_vcf))}"
+                )
+                germline_vcf_path = germ_vcf
+                manifest["stages"]["bcftools-germline"] = {"status": "ok", "elapsed_s": round(time.time() - st_t0, 1), "outputs": [str(germ_vcf.relative_to(out_dir))]}
+            except Exception as exc:
+                record_stage_error("bcftools-germline", exc)
+''')
+
+    if "hiphase" in tools:
+        blocks.append('''
+    # --- Stage: HiPhase (PacBio Rust) variant phasing & BAM haplotagging -> Severus --phasing-vcf ---
+    if "hiphase" in stages and norm_full_bam is not None and germline_vcf_path is not None:
+        if stage_already_done("hiphase"):
+            phased_germline_vcf_path = stage_resumed_output("hiphase", (".vcf.gz", ".vcf")) or phased_germline_vcf_path
+        else:
+            st_t0 = time.time()
+            try:
+                ref_fa = ensure_reference_fasta(genome_build, inputs.get("reference_fasta"), work_dir)
+                hp_bin = shutil.which("hiphase")
+                if hp_bin is None:
+                    raise RuntimeError("hiphase not found on PATH; install PacBio HiPhase or use container ajslee/hiphase:1.6.0.")
+                hp_out = out_dir / "hiphase"
+                hp_out.mkdir(exist_ok=True)
+                phased_vcf = hp_out / f"{sample}.normal.hiphase.phased.vcf.gz"
+                norm_hap_bam = hp_out / f"{sample}_normal.haplotagged.bam"
+                hap_tsv = hp_out / f"{sample}.normal.haplotag.tsv"
+                run_cmd([
+                    hp_bin, "--bam", str(norm_full_bam), "--reference", str(ref_fa),
+                    "--vcf", str(germline_vcf_path), "--output-vcf", str(phased_vcf),
+                    "--output-bam", str(norm_hap_bam), "--haplotag-file", str(hap_tsv),
+                    "--threads", str(ncpu),
+                ])
+                if norm_hap_bam.is_file():
+                    run_cmd(["samtools", "index", "-@", str(ncpu), str(norm_hap_bam)])
+                    norm_full_bam = norm_hap_bam
+                phased_germline_vcf_path = phased_vcf
+                produced = [str(p.relative_to(out_dir)) for p in (phased_vcf, norm_hap_bam, hap_tsv) if p.is_file()]
+                manifest["stages"]["hiphase"] = {"status": "ok", "elapsed_s": round(time.time() - st_t0, 1), "outputs": produced}
+            except Exception as exc:
+                record_stage_error("hiphase", exc)
+''')
+
+    if "longphase" in tools:
+        blocks.append('''
+    # --- Stage: LongPhase (ONT/PacBio) phasing & tumor/normal BAM haplotagging -> Severus --phasing-vcf ---
+    if "longphase" in stages and norm_full_bam is not None and germline_vcf_path is not None:
+        if stage_already_done("longphase"):
+            phased_germline_vcf_path = stage_resumed_output("longphase", (".vcf.gz", ".vcf")) or phased_germline_vcf_path
+        else:
+            st_t0 = time.time()
+            try:
+                ref_fa = ensure_reference_fasta(genome_build, inputs.get("reference_fasta"), work_dir)
+                lp_bin = shutil.which("longphase")
+                if lp_bin is None:
+                    raise RuntimeError("longphase not found on PATH; install LongPhase or use container ajslee/longphase:2.0.1.")
+                lp_out = out_dir / "longphase"
+                lp_out.mkdir(exist_ok=True)
+                bam_low = str(norm_full_bam).lower()
+                lp_platform = "--pb" if (
+                    inputs.get("minimap2_preset") == "map-hifi"
+                    or any(tok in bam_low for tok in ("pacbio", "hifi", "pbmm2", "revio"))
+                ) else "--ont"
+                phase_pref = lp_out / f"{sample}.normal.longphase"
+                run_cmd([
+                    lp_bin, "phase", "-s", str(germline_vcf_path), "-b", str(norm_full_bam),
+                    "-r", str(ref_fa), "-t", str(ncpu), "-o", str(phase_pref), lp_platform,
+                ])
+                raw_phased = Path(f"{phase_pref}.vcf")
+                phased_vcf = lp_out / f"{sample}.normal.longphase.phased.vcf.gz"
+                run_cmd(
+                    f"bcftools view -Oz -o {shlex.quote(str(phased_vcf))} {shlex.quote(str(raw_phased))} "
+                    f"&& tabix -p vcf {shlex.quote(str(phased_vcf))}"
+                )
+                phased_germline_vcf_path = phased_vcf
+                produced = [str(phased_vcf.relative_to(out_dir))]
+                for role, cur_bam in (("normal", norm_full_bam), ("tumor", tum_full_bam)):
+                    if cur_bam is None or not cur_bam.is_file():
+                        continue
+                    hap_pref = lp_out / f"{sample}_{role}.haplotagged"
+                    run_cmd([
+                        lp_bin, "haplotag", "-r", str(ref_fa), "-s", str(phased_vcf),
+                        "-b", str(cur_bam), "-t", str(ncpu), "-o", str(hap_pref),
+                    ])
+                    hap_bam = Path(f"{hap_pref}.bam")
+                    if hap_bam.is_file():
+                        run_cmd(["samtools", "index", "-@", str(ncpu), str(hap_bam)])
+                        if role == "normal":
+                            norm_full_bam = hap_bam
+                        else:
+                            tum_full_bam = hap_bam
+                        produced.append(str(hap_bam.relative_to(out_dir)))
+                manifest["stages"]["longphase"] = {"status": "ok", "elapsed_s": round(time.time() - st_t0, 1), "outputs": produced}
+            except Exception as exc:
+                record_stage_error("longphase", exc)
 ''')
 
     if "manta" in tools:
@@ -597,6 +743,8 @@ def _stage_blocks_for_plan(tools: set[str]) -> str:
                 cmd = [sev_bin, "--target-bam", str(tum_full_bam), "--out-dir", str(sev_run), "-t", str(ncpu)]
                 if norm_full_bam is not None:
                     cmd.extend(["--control-bam", str(norm_full_bam)])
+                if phased_germline_vcf_path is not None and phased_germline_vcf_path.is_file():
+                    cmd.extend(["--phasing-vcf", str(phased_germline_vcf_path)])
                 if vntr_bed is not None and vntr_bed.is_file():
                     cmd.extend(["--vntr-bed", str(vntr_bed)])
                 run_cmd(cmd)
@@ -627,6 +775,87 @@ def _stage_blocks_for_plan(tools: set[str]) -> str:
                 manifest["stages"]["severus"] = {"status": "ok", "elapsed_s": round(time.time() - st_t0, 1), "outputs": produced}
             except Exception as exc:
                 record_stage_error("severus", exc)
+''')
+
+    if "minisv" in tools:
+        blocks.append('''
+    # --- Stage: minisv (Heng Li, lh3/minisv) vg-free multi-reference + personal-normal somatic SV caller ---
+    if "minisv" in stages and (inputs.get("tumor_dna_fastq_1") or tum_full_bam is not None) and (inputs.get("normal_dna_fastq_1") or norm_full_bam is not None):
+        if stage_already_done("minisv"):
+            if sv_vcf_path is None:
+                sv_vcf_path = stage_resumed_output("minisv", (".vcf.gz", ".vcf"))
+        else:
+            st_t0 = time.time()
+            try:
+                ref_fa = ensure_reference_fasta(genome_build, inputs.get("reference_fasta"), work_dir)
+                mm_bin = ensure_minimap2(work_dir)
+                k8_bin = shutil.which("k8")
+                if k8_bin is None:
+                    k8_tar = download_file(RESOURCE_URLS["k8_tar"], work_dir / "k8.tar.bz2")
+                    run_cmd(["tar", "-xjf", str(k8_tar), "-C", str(work_dir)])
+                    k8_bin = str(next(p for p in work_dir.rglob("k8-*") if p.is_file() and os.access(p, os.X_OK)))
+                minisv_js = shutil.which("minisv.js")
+                if minisv_js is None:
+                    msv_dir = work_dir / "minisv"
+                    if not (msv_dir / "minisv.js").exists():
+                        run_cmd(["git", "clone", "--depth", "1", RESOURCE_URLS["minisv_repo"], str(msv_dir)])
+                    minisv_js = str(msv_dir / "minisv.js")
+                msv_work = work_dir / "minisv_work"
+                msv_work.mkdir(exist_ok=True)
+                tum_fq_raw = inputs.get("tumor_dna_fastq_1")
+                norm_fq_raw = inputs.get("normal_dna_fastq_1")
+                if tum_fq_raw:
+                    tum_fq = fetch_local(tum_fq_raw, work_dir)
+                else:
+                    tum_fq = msv_work / f"{sample}_tumor.fastq.gz"
+                    run_cmd(f"samtools fastq -@ {ncpu} {shlex.quote(str(tum_full_bam))} | gzip -c > {shlex.quote(str(tum_fq))}")
+                if norm_fq_raw:
+                    norm_fq = fetch_local(norm_fq_raw, work_dir)
+                else:
+                    norm_fq = msv_work / f"{sample}_normal.fastq.gz"
+                    run_cmd(f"samtools fastq -@ {ncpu} {shlex.quote(str(norm_full_bam))} | gzip -c > {shlex.quote(str(norm_fq))}")
+                fq_low = str(tum_fq).lower()
+                mm_preset = inputs.get("minimap2_preset") or (
+                    "map-hifi" if any(tok in fq_low for tok in ("pacbio", "hifi", "revio", "ccs")) else "map-ont"
+                )
+                tum_ref_paf = msv_work / f"{sample}_tumor.ref.paf.gz"
+                norm_ref_paf = msv_work / f"{sample}_normal.ref.paf.gz"
+                run_cmd(f"{shlex.quote(str(mm_bin))} -cx {shlex.quote(str(mm_preset))} --ds -t {ncpu} {shlex.quote(str(ref_fa))} {shlex.quote(str(tum_fq))} | gzip -c > {shlex.quote(str(tum_ref_paf))}")
+                run_cmd(f"{shlex.quote(str(mm_bin))} -cx {shlex.quote(str(mm_preset))} --ds -t {ncpu} {shlex.quote(str(ref_fa))} {shlex.quote(str(norm_fq))} | gzip -c > {shlex.quote(str(norm_ref_paf))}")
+                tum_rsv = msv_work / f"{sample}_tumor.rsv"
+                norm_rsv = msv_work / f"{sample}_normal.rsv"
+                if personal_normal_fa is not None and personal_normal_fa.is_file():
+                    tum_self_paf = msv_work / f"{sample}_tumor.personal_normal.paf.gz"
+                    run_cmd(f"{shlex.quote(str(mm_bin))} -cx {shlex.quote(str(mm_preset))} --ds -t {ncpu} {shlex.quote(str(personal_normal_fa))} {shlex.quote(str(tum_fq))} | gzip -c > {shlex.quote(str(tum_self_paf))}")
+                    run_cmd(f"{shlex.quote(k8_bin)} {shlex.quote(minisv_js)} e -c {shlex.quote(f'{k8_bin} {minisv_js}')} -n {shlex.quote(f'{sample}_T')} {shlex.quote(str(tum_ref_paf))} {shlex.quote(str(tum_self_paf))} | bash > {shlex.quote(str(tum_rsv))}")
+                else:
+                    run_cmd(f"{shlex.quote(k8_bin)} {shlex.quote(minisv_js)} extract -n {shlex.quote(f'{sample}_T')} {shlex.quote(str(tum_ref_paf))} > {shlex.quote(str(tum_rsv))}")
+                run_cmd(f"{shlex.quote(k8_bin)} {shlex.quote(minisv_js)} extract -n {shlex.quote(f'{sample}_N')} {shlex.quote(str(norm_ref_paf))} > {shlex.quote(str(norm_rsv))}")
+                paired_msv = msv_work / f"{sample}.paired.msv"
+                raw_vcf = msv_work / f"{sample}.minisv.somatic_sv.vcf"
+                run_cmd(
+                    f"sort -k1,1 -k2,2n -S2G {shlex.quote(str(tum_rsv))} {shlex.quote(str(norm_rsv))} "
+                    f"| {shlex.quote(k8_bin)} {shlex.quote(minisv_js)} merge - "
+                    f"| grep {shlex.quote(f'{sample}_T')} | grep -v {shlex.quote(f'{sample}_N')} > {shlex.quote(str(paired_msv))} || true"
+                )
+                run_cmd(f"{shlex.quote(k8_bin)} {shlex.quote(minisv_js)} genvcf {shlex.quote(str(paired_msv))} > {shlex.quote(str(raw_vcf))}")
+                msv_out = out_dir / "minisv"
+                msv_out.mkdir(exist_ok=True)
+                out_vcf = msv_out / f"{sample}.minisv.somatic_sv.vcf.gz"
+                run_cmd(
+                    f"bcftools view -Oz -o {shlex.quote(str(out_vcf))} {shlex.quote(str(raw_vcf))} "
+                    f"&& tabix -p vcf {shlex.quote(str(out_vcf))}"
+                )
+                if sv_vcf_path is None:
+                    sv_vcf_path = out_vcf
+                manifest["stages"]["minisv"] = {
+                    "status": "ok",
+                    "elapsed_s": round(time.time() - st_t0, 1),
+                    "used_personal_normal_assembly": bool(personal_normal_fa is not None and personal_normal_fa.is_file()),
+                    "outputs": [str(out_vcf.relative_to(out_dir))],
+                }
+            except Exception as exc:
+                record_stage_error("minisv", exc)
 ''')
 
     if "savana" in tools:
@@ -1046,6 +1275,50 @@ def _stage_blocks_for_plan(tools: set[str]) -> str:
         blocks.append('''
     if "lohhla" in stages:
         manifest["stages"]["lohhla"] = {"status": "needs_container", "note": "Run LOHHLA container and place *.HLAlossPrediction_CI.tsv in output_dir."}
+''')
+
+    if "modkit" in tools:
+        blocks.append('''
+    # --- Stage: modkit (ONT Rust) 5mC/5hmC methylation pileup ---
+    if "modkit" in stages and (tum_full_bam is not None or norm_full_bam is not None) and not stage_already_done("modkit"):
+        st_t0 = time.time()
+        try:
+            ref_fa = ensure_reference_fasta(genome_build, inputs.get("reference_fasta"), work_dir)
+            mk_bin = shutil.which("modkit")
+            if mk_bin is None:
+                raise RuntimeError("modkit not found on PATH; install ONT modkit (Rust).")
+            mk_out = out_dir / "modkit"
+            mk_out.mkdir(exist_ok=True)
+            produced_mk: list[str] = []
+            for label, bam_p in (("normal", norm_full_bam), ("tumor", tum_full_bam)):
+                if bam_p is None or not bam_p.is_file():
+                    continue
+                bed_p = mk_out / f"{sample}_{label}.bedMethyl"
+                run_cmd([mk_bin, "pileup", str(bam_p), str(bed_p), "--ref", str(ref_fa), "--threads", str(ncpu), "--cpg"])
+                produced_mk.append(str(bed_p.relative_to(out_dir)))
+            manifest["stages"]["modkit"] = {"status": "ok", "elapsed_s": round(time.time() - st_t0, 1), "outputs": produced_mk}
+        except Exception as exc:
+            record_stage_error("modkit", exc)
+''')
+
+    if "trgt" in tools:
+        blocks.append('''
+    # --- Stage: TRGT (PacBio Rust) tandem repeat / MSI genotyping ---
+    if "trgt" in stages and tum_full_bam is not None and not stage_already_done("trgt"):
+        st_t0 = time.time()
+        try:
+            ref_fa = ensure_reference_fasta(genome_build, inputs.get("reference_fasta"), work_dir)
+            trgt_bin = shutil.which("trgt")
+            if trgt_bin is None:
+                raise RuntimeError("trgt not found on PATH; install PacBio TRGT or use container ajslee/trgt:4.0.0.")
+            trgt_out = out_dir / "trgt"
+            trgt_out.mkdir(exist_ok=True)
+            out_pref = trgt_out / f"{sample}.trgt"
+            run_cmd([trgt_bin, "genotype", "--genome", str(ref_fa), "--reads", str(tum_full_bam), "--output-prefix", str(out_pref), "--threads", str(ncpu)])
+            produced_tr = [str(p.relative_to(out_dir)) for p in sorted(trgt_out.glob("*")) if p.is_file()]
+            manifest["stages"]["trgt"] = {"status": "ok", "elapsed_s": round(time.time() - st_t0, 1), "outputs": produced_tr}
+        except Exception as exc:
+            record_stage_error("trgt", exc)
 ''')
 
     if "star" in tools:
@@ -1972,11 +2245,14 @@ def execute_pipeline(out_dir: Path, work_dir: Path, *, resume: bool = True, fail
             manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
             raise exc
 
-    need_full_dna = any(t in stages for t in ("cramino", "mutect2", "strelka2", "bcftools-germline", "manta", "delly", "severus", "savana", "nanomonsv", "sniffles2", "facets", "sequenza", "purple"))
+    need_full_dna = any(t in stages for t in ("cramino", "mutect2", "strelka2", "bcftools-germline", "hiphase", "longphase", "manta", "delly", "severus", "minisv", "savana", "nanomonsv", "sniffles2", "modkit", "trgt", "facets", "sequenza", "purple"))
     norm_full_bam: Path | None = fetch_local(inputs["normal_dna_bam"], work_dir) if (need_full_dna and inputs.get("normal_dna_bam")) else None
     tum_full_bam: Path | None = fetch_local(inputs["tumor_dna_bam"], work_dir) if (need_full_dna and inputs.get("tumor_dna_bam")) else None
     somatic_vcf_path: Path | None = fetch_local(inputs["existing_vcf"], work_dir) if inputs.get("existing_vcf") else None
     sv_vcf_path: Path | None = fetch_local(inputs["existing_sv_vcf"], work_dir) if inputs.get("existing_sv_vcf") else None
+    germline_vcf_path: Path | None = fetch_local(inputs["existing_germline_vcf"], work_dir) if inputs.get("existing_germline_vcf") else None
+    phased_germline_vcf_path: Path | None = None
+    personal_normal_fa: Path | None = None
     rna_aln_src = inputs.get("rna_bam") or inputs.get("existing_rna_bam")
     rna_bam_path: Path | None = fetch_local(rna_aln_src, work_dir) if rna_aln_src else None
     discovered_alleles: list[str] = list(inputs.get("existing_mhc_alleles") or [])

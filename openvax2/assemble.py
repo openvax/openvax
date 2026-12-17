@@ -281,7 +281,7 @@ def discover_outputs(output_dir: str | Path) -> dict[str, list[Path]]:
         elif name_l.endswith((".vcf", ".vcf.gz")) and not name_l.endswith(".tbi"):
             if "t1k" in rel_l:
                 continue
-            if any(tok in rel_l for tok in ("somaticsv", "manta", "delly", "severus", "savana", "nanomonsv", "sniffles", "somatic_sv")):
+            if any(tok in rel_l for tok in ("somaticsv", "manta", "delly", "severus", "minisv", "savana", "nanomonsv", "sniffles", "somatic_sv")):
                 if "candidate" not in name_l and "diploid" not in name_l and ".raw." not in name_l:
                     found["sv_vcf"].append(path)
             elif "germline" in rel_l:
