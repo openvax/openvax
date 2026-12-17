@@ -116,8 +116,10 @@ class IntakeReport:
             "existing_vcf",
             "existing_sv_vcf",
             "existing_germline_vcf",
+            "existing_fusions",
             "existing_gene_expression",
             "existing_mhc_status",
+            "existing_clonality_input",
             "reference_fasta",
             "annotation_gtf",
         )
@@ -414,6 +416,15 @@ def classify_clinical_uris(
         elif fmt in ("tsv", "csv"):
             if name_l.endswith(".lilac.tsv") or "hlalossprediction" in name_l or "t1k" in low or "seq2hla" in low:
                 role = "existing_mhc_status"
+                confidence = "high"
+            elif (
+                name_l in ("fusions.tsv", "star-fusion.fusion_predictions.tsv", "star-fusion.fusion_predictions.abridged.tsv")
+                or ("fusion" in name_l and "discarded" not in name_l)
+            ):
+                role = "existing_fusions"
+                confidence = "high"
+            elif any(tok in name_l for tok in ("facets", "purple.cnv.somatic")):
+                role = "existing_clonality_input"
                 confidence = "high"
             elif any(tok in low for tok in ("abundance.tsv", "quant.sf", "gene_expression", "tpm", "kallisto", "salmon", "piscem", "oarfish")):
                 role = "existing_gene_expression"

@@ -18,6 +18,7 @@ from .assemble import (
     discover_outputs,
     normalize_ensembl_id,
     rollup_gencode_quant_to_gene_tsv,
+    rollup_oarfish_gencode_to_gene_tsv,
 )
 from .intake import (
     IntakeItem,
@@ -102,6 +103,7 @@ __all__ = [
     "render_runplz_script",
     "repair_wrapped_uris",
     "rollup_gencode_quant_to_gene_tsv",
+    "rollup_oarfish_gencode_to_gene_tsv",
     "run_pipeline",
     "tool_inputs_satisfied",
 ]

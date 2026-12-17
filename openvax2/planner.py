@@ -57,6 +57,7 @@ class PipelineInputs:
     existing_sv_vcf: str | None = None
     existing_germline_vcf: str | None = None
     existing_rna_bam: str | None = None
+    existing_fusions: str | None = None
     existing_mhc_alleles: tuple[str, ...] = field(default_factory=tuple)
     existing_mhc_status: str | None = None
     existing_gene_expression: str | None = None
@@ -130,6 +131,8 @@ class PipelineInputs:
             missing.append("germline_vcf")
         if not self.existing_rna_bam and not self.rna_bam:
             missing.append("rna_bam")
+        if not self.existing_fusions:
+            missing.append("fusions")
         if not self.existing_mhc_alleles:
             missing.append("mhc_alleles")
         if not self.existing_mhc_status:
@@ -288,9 +291,22 @@ def build_plan(
                 need_n = "normal_dna_fastq_1" in simulated and "normal_dna_bam" not in simulated
                 if not (need_t or need_n):
                     continue
-            elif tool_name == "star" and ("rna_bam" in simulated or not has_rna_reads) or tool_name == "arriba" and not has_rna or tool_name in ("mutect2", "strelka2") and "vcf" not in missing_set or tool_name in ("manta", "delly", "sniffles2") and "sv_vcf" not in missing_set or tool_name == "bcftools-germline" and "germline_vcf" not in missing_set or tool_name in ("lilac", "t1k-dna", "mhc-baf", "t1k-rna") and not (
-                {"mhc_alleles", "mhc_allele_status"} & missing_set
-            ) or tool_name in ("piscem", "oarfish", "kallisto", "salmon") and "gene_expression_table" not in missing_set:
+            elif (
+                (tool_name == "star" and ("rna_bam" in simulated or not has_rna_reads))
+                or (tool_name == "arriba" and (not has_rna or "fusions" not in missing_set))
+                or (tool_name == "star-fusion" and "fusions" not in missing_set)
+                or (tool_name in ("mutect2", "strelka2") and "vcf" not in missing_set)
+                or (tool_name in ("manta", "delly", "sniffles2") and "sv_vcf" not in missing_set)
+                or (tool_name == "bcftools-germline" and "germline_vcf" not in missing_set)
+                or (
+                    tool_name in ("lilac", "t1k-dna", "mhc-baf", "t1k-rna")
+                    and not ({"mhc_alleles", "mhc_allele_status"} & missing_set)
+                )
+                or (
+                    tool_name in ("piscem", "oarfish", "kallisto", "salmon")
+                    and "gene_expression_table" not in missing_set
+                )
+            ):
                 continue
 
             if tool_inputs_satisfied(spec, simulated) is None:
@@ -364,9 +380,13 @@ def build_plan(
         or bool(stage_set & {"minibwa", "bwa-mem2", "minimap2", "mutect2", "strelka2", "bcftools-germline", "manta", "delly", "sniffles2", "star"})
     ):
         raise ValueError(f"Non-human species {inputs.species!r} requires --reference-fasta for CRAM/alignment/calling.")
+    if not inputs.is_human and inputs.annotation_gtf is None and "arriba" in stage_set:
+        raise ValueError(f"Non-human species {inputs.species!r} requires --annotation-gtf for Arriba fusion calling.")
     if "lilac" in stage_set and inputs.genome_build not in VALID_GENOME_BUILDS:
         raise ValueError(f"LILAC requires genome_build in {VALID_GENOME_BUILDS}; got {inputs.genome_build!r}")
 
+    if inputs.is_human and inputs.annotation_gtf is None and (stage_set & {"arriba", "star"}):
+        notes.append("No --annotation-gtf supplied: will auto-download matching human GENCODE/Ensembl GTF for STAR/Arriba.")
     if inputs.has_cram_input():
         notes.append("CRAM input detected: samtools slicing/conversion will pass -T <reference_fasta> automatically.")
     if "purple" in stage_set and "lilac" in stage_set:
