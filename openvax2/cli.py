@@ -23,6 +23,7 @@ import sys
 from collections.abc import Sequence
 
 from .assemble import assemble_vaxrank_inputs, build_vaxrank_command, run_vaxrank
+from .consensus import reconcile_somatic_vcfs, reconcile_sv_vcfs
 from .doctor import run_doctor
 from .intake import intake_from_sources
 from .manifest import (
@@ -197,6 +198,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Explicit --reference-fallback policy emitted for Vaxrank (default: 'always' when pairing --bam with --gene-expression).",
     )
     p_asm.add_argument("--cancer-type", default=None, help="Optional cancer type forwarded to Vaxrank (--cancer-type).")
+    p_asm.add_argument(
+        "--reconcile-vcfs",
+        action="store_true",
+        help="Reconcile multiple somatic SNV/indel and SV VCFs into provenance-annotated consensus VCFs before Vaxrank handoff.",
+    )
     p_asm.add_argument("--run-vaxrank", action="store_true", help="Invoke Vaxrank directly on the assembled inputs.")
     p_asm.add_argument("--vaxrank-bin", default=None, help="Optional explicit path to the vaxrank executable.")
     p_asm.add_argument("--vaxrank-output-dir", default=None, help="Output directory for Vaxrank when --run-vaxrank is set.")
@@ -247,6 +253,32 @@ def build_parser() -> argparse.ArgumentParser:
     p_wf_build.add_argument("--modal-volume", default=None, help="Modal Volume name mounted at /out when --backend modal.")
     p_wf_build.add_argument("--shared-fs-root", default=None, help="Cluster shared filesystem path (e.g. UNC GPFS/Lustre root).")
     p_wf_build.add_argument("--json", dest="output_json", action="store_true")
+
+    # consensus (pure-Python cross-modality somatic SNV/indel + SV reconciler)
+    p_cons = sub.add_parser(
+        "consensus",
+        help="Reconcile per-modality somatic SNV/indel and SV VCFs (ILMN WES/WGS + PacBio + ONT) into provenance-annotated consensus VCFs.",
+    )
+    p_cons.add_argument(
+        "--somatic",
+        action="append",
+        default=None,
+        metavar="LABEL=PATH",
+        help="Somatic SNV/indel VCF entry as LABEL=PATH (e.g. ILMN_WES=/path/wes.vcf.gz; repeatable).",
+    )
+    p_cons.add_argument(
+        "--sv",
+        action="append",
+        default=None,
+        metavar="LABEL=PATH",
+        help="Somatic SV VCF entry as LABEL=PATH (e.g. PB_SEVERUS=/path/sv.vcf.gz; repeatable).",
+    )
+    p_cons.add_argument("--output-dir", "-o", required=True, help="Directory to write consensus VCFs and summary JSON.")
+    p_cons.add_argument("--sample", default="TUMOR", help="Sample identifier for consensus VCF header (default: TUMOR).")
+    p_cons.add_argument("--min-assays", type=int, default=1, help="Minimum supporting assays required per variant (default: 1).")
+    p_cons.add_argument("--slop-bp", type=int, default=500, help="Breakpoint clustering tolerance in bp for SVs (default: 500).")
+    p_cons.add_argument("--include-filtered", action="store_true", help="Include non-PASS VCF records during reconciliation.")
+    p_cons.add_argument("--json", dest="output_json", action="store_true")
     return parser
 
 
@@ -339,6 +371,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             allow_rna_purity_proxy=args.allow_rna_purity_proxy,
             reference_fallback=args.reference_fallback,
             cancer_type=args.cancer_type,
+            reconcile_multi_assay=args.reconcile_vcfs,
         )
         vaxrank_cmd: tuple[str, ...] | None = None
         vaxrank_rc: int | None = None
@@ -515,6 +548,69 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if nf_cfg_path is not None:
                     print(f"  Slurm:  {nf_cfg_path}")
             return 0
+
+    if args.command == "consensus":
+        from pathlib import Path
+
+        def _parse_kv_entries(entries: Sequence[str] | None, flag_name: str) -> dict[str, Path]:
+            out: dict[str, Path] = {}
+            for raw in entries or ():
+                if "=" not in raw:
+                    raise ValueError(f"{flag_name} expects LABEL=PATH; got {raw!r}")
+                label, path_s = raw.split("=", 1)
+                out[label.strip()] = Path(path_s.strip())
+            return out
+
+        try:
+            som_map = _parse_kv_entries(args.somatic, "--somatic")
+            sv_map = _parse_kv_entries(args.sv, "--sv")
+            if not som_map and not sv_map:
+                raise ValueError("Pass at least one --somatic LABEL=PATH or --sv LABEL=PATH entry.")
+            out_dir = Path(args.output_dir).expanduser().resolve()
+            out_dir.mkdir(parents=True, exist_ok=True)
+            payload: dict = {"sample": args.sample}
+            if som_map:
+                som_sum = reconcile_somatic_vcfs(
+                    som_map,
+                    out_dir / f"{args.sample}.consensus.somatic_snv_indel.vcf",
+                    sample=args.sample,
+                    pass_only=not args.include_filtered,
+                    min_assays=args.min_assays,
+                )
+                payload["somatic"] = som_sum.to_dict()
+            if sv_map:
+                sv_sum = reconcile_sv_vcfs(
+                    sv_map,
+                    out_dir / f"{args.sample}.consensus.somatic_sv.vcf",
+                    breakpoint_slop_bp=args.slop_bp,
+                    pass_only=not args.include_filtered,
+                    min_assays=args.min_assays,
+                )
+                payload["sv"] = sv_sum.to_dict()
+            summary_path = out_dir / f"{args.sample}.consensus_summary.json"
+            summary_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            payload["summary_path"] = str(summary_path)
+        except (OSError, ValueError) as exc:
+            print(f"openvax2: error: {exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
+
+        if args.output_json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"Cross-modality consensus outputs for {args.sample} in {out_dir}:")
+            if "somatic" in payload:
+                s = payload["somatic"]
+                print(
+                    f"  SNV/indel: {s['total_variants']} variants "
+                    f"({s['multi_platform_variants']} multi-platform, {s['single_lr_variants']} LR-only) -> {s['out_vcf']}"
+                )
+            if "sv" in payload:
+                v = payload["sv"]
+                print(
+                    f"  SV:        {v['total_events']} events "
+                    f"({v['multi_platform_events']} multi-platform, {v['longread_anchored_events']} LR-anchored) -> {v['out_vcf']}"
+                )
+        return 0
 
     if args.command == "run":
         merged_kwargs: dict = {}

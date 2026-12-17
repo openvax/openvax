@@ -28,6 +28,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .consensus import reconcile_somatic_vcfs, reconcile_sv_vcfs
 from .purity import (
     PurityEstimate,
     PurityEvidenceRecord,
@@ -332,6 +333,7 @@ def assemble_vaxrank_inputs(
     allow_rna_purity_proxy: bool = False,
     reference_fallback: str | None = None,
     cancer_type: str | None = None,
+    reconcile_multi_assay: bool = False,
     existing_inputs: PipelineInputs | None = None,
     genome=None,
 ) -> AssembledVaxrankInputs:
@@ -498,12 +500,44 @@ def assemble_vaxrank_inputs(
     if gene_expr_path is None and existing_inputs is not None and existing_inputs.existing_gene_expression:
         gene_expr_path = Path(existing_inputs.existing_gene_expression)
 
-    vcf_list = [str(p) for p in discovered["somatic_vcf"]]
+    raw_somatic_vcfs = [p for p in discovered["somatic_vcf"] if "consensus" not in p.relative_to(root).parts]
+    if reconcile_multi_assay and len(raw_somatic_vcfs) >= 2:
+        assay_map: dict[str, Path] = {}
+        for idx, vp in enumerate(raw_somatic_vcfs, start=1):
+            label = vp.parent.name if vp.parent != root else vp.stem.split(".")[0]
+            if label in assay_map:
+                label = f"{label}_{idx}"
+            assay_map[label] = vp
+        cons_vcf = root / "consensus" / f"{sample}.consensus.somatic_snv_indel.vcf"
+        try:
+            reconcile_somatic_vcfs(assay_map, cons_vcf, sample=sample)
+            vcf_list = [str(cons_vcf)]
+        except (OSError, ValueError) as exc:
+            warnings_list.append(f"Could not reconcile multi-assay somatic VCFs: {exc}")
+            vcf_list = [str(p) for p in raw_somatic_vcfs]
+    else:
+        vcf_list = [str(p) for p in discovered["somatic_vcf"]]
     if not vcf_list and existing_inputs is not None and existing_inputs.existing_vcf:
         vcf_list.append(existing_inputs.existing_vcf)
     vcf_paths = tuple(vcf_list)
 
-    sv_vcf_list = [str(p) for p in discovered["sv_vcf"]]
+    raw_sv_vcfs = [p for p in discovered["sv_vcf"] if "consensus" not in p.relative_to(root).parts]
+    if reconcile_multi_assay and len(raw_sv_vcfs) >= 2:
+        sv_map: dict[str, Path] = {}
+        for idx, vp in enumerate(raw_sv_vcfs, start=1):
+            label = vp.parent.name if vp.parent != root else vp.stem.split(".")[0]
+            if label in sv_map:
+                label = f"{label}_{idx}"
+            sv_map[label] = vp
+        cons_sv_vcf = root / "consensus" / f"{sample}.consensus.somatic_sv.vcf"
+        try:
+            reconcile_sv_vcfs(sv_map, cons_sv_vcf)
+            sv_vcf_list = [str(cons_sv_vcf)]
+        except (OSError, ValueError) as exc:
+            warnings_list.append(f"Could not reconcile multi-assay SV VCFs: {exc}")
+            sv_vcf_list = [str(p) for p in raw_sv_vcfs]
+    else:
+        sv_vcf_list = [str(p) for p in discovered["sv_vcf"]]
     if not sv_vcf_list and existing_inputs is not None and existing_inputs.existing_sv_vcf:
         sv_vcf_list.append(existing_inputs.existing_sv_vcf)
     sv_vcf_paths = tuple(sv_vcf_list)
