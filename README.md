@@ -54,6 +54,10 @@ openvax2 run \
 
 # Assemble completed tool outputs into ready-to-run Vaxrank flags
 openvax2 assemble ./openvax2_out --sample COLO829
+
+# Inspect or resolve a shared DNA/RNA tumor purity evidence record (docs/purity-evidence.md)
+openvax2 purity inspect docs/examples/purity_evidence/conflicting_assays.v1.json
+openvax2 purity select docs/examples/purity_evidence/rna_only.v1.json --allow-rna-proxy --vaf 0.20 --json
 ```
 
 ## Development
