@@ -102,6 +102,10 @@ def test_route_path_1_direct_vaxrank_skips_ngs():
     assert "--mhc-predictor" in cmd and "mhcflurry" in cmd
     assert "--reference-fallback" in cmd and "always" in cmd
     assert "--purity-evidence" in cmd
+    assert "--output-isovar-csv" in cmd
+    assert "--output-epitopes" in cmd
+    assert "--output-neoepitope-report" in cmd
+    assert "--output-tumor-board-dossier" in cmd
 
     rendered = render_route_plan(dec, color=False)
     assert "SKIPPED" in rendered
@@ -184,8 +188,8 @@ def test_route_path_4_multimodal_manifest():
     assert len(dec.commands) == 2
     assert dec.commands[0][:3] == ("magnetar", "workflow", "build")
     assert "--hifiasm-minisv" in dec.commands[0]
-    assert dec.commands[1][:2] == ("magnetar", "assemble")
-    assert "--reconcile-vcfs" in dec.commands[1]
+    assert dec.commands[1][:2] == ("magnetar", "finalize")
+    assert "--manifest" in dec.commands[1]
     assert "--run-vaxrank" in dec.commands[1]
 
 

@@ -276,8 +276,14 @@ def build_vaxrank_argv(req: OpenVaxRequest, *, vaxrank_bin: str = "vaxrank") -> 
     if req.cancer_type:
         argv.extend(["--cancer-type", req.cancer_type])
     argv.extend([
-        "--output-ascii-report", str(out / f"{req.sample}.vaxrank.txt"),
-        "--output-json-file", str(out / f"{req.sample}.vaxrank.json"),
+        "--output-dir", str(out / "vaxrank"),
+        "--output-isovar-csv", str(out / "isovar" / f"{req.sample}.isovar.csv"),
+        "--output-epitopes", str(out / "topiary" / f"{req.sample}.epitopes.tsv"),
+        "--output-neoepitope-report", str(out / "topiary" / f"{req.sample}.neoepitopes.csv"),
+        "--output-passing-variants-csv", str(out / "vaxrank" / f"{req.sample}.passing_variants.csv"),
+        "--output-tumor-board-dossier", str(out / "vaxrank" / f"{req.sample}.tumor_board_dossier.json"),
+        "--output-ascii-report", str(out / "vaxrank" / f"{req.sample}.vaxrank.txt"),
+        "--output-json-file", str(out / "vaxrank" / f"{req.sample}.vaxrank.json"),
         "--output-patient-id", req.sample,
     ])
     argv.extend(req.vaxrank_extra_args)
@@ -431,39 +437,48 @@ def route_request(
             output_dir=req.output_dir,
         )
 
-    # Path 4: Multi-modality PatientManifest -> magnetar workflow (runplz) -> consensus -> vaxrank
+    # Path 4: Multi-modality PatientManifest -> magnetar workflow (runplz) -> unified finalize (consensus/sleuth/benchmark/vaxrank)
     if req.manifest:
         wf_cmd = _build_magnetar_workflow_argv(req, magnetar_bin=magnetar_bin)
-        asm_cmd = [magnetar_bin, "assemble", req.output_dir, "--sample", req.sample, "--run-vaxrank"]
-        if req.reconcile_vcfs:
-            asm_cmd.append("--reconcile-vcfs")
+        fin_cmd = [
+            magnetar_bin,
+            "finalize",
+            req.output_dir,
+            "--manifest",
+            req.manifest,
+            "--sample",
+            req.sample,
+            "--run-vaxrank",
+        ]
+        if not req.reconcile_vcfs:
+            fin_cmd.append("--no-reconcile")
         steps = (
             StepPreview(
                 name="Compile multi-modality DAG (magnetar workflow)",
                 engine="magnetar",
                 status="run",
-                detail=f"Compile 7-modality manifest into multi-container runplz script (backend={req.backend}).",
+                detail=f"Compile multi-modality manifest into multi-container runplz script (backend={req.backend}).",
             ),
             StepPreview(
-                name="Cross-modality consensus & assembly",
+                name="Unified consensus, sleuth QC & assembly (magnetar finalize)",
                 engine="magnetar",
                 status="run",
-                detail="Reconcile short- and long-read somatic SNVs/SVs, HLA status, RNA TPM, and purity evidence.",
+                detail="Reconcile short/long-read SNVs/SVs, run pirlygenes sleuth QC & truth benchmark, and wire HLA/RNA/purity.",
             ),
             StepPreview(
-                name="Neoantigen & TSA ranking (vaxrank)",
+                name="Isovar + Topiary + Vaxrank ranking (single pass)",
                 engine="vaxrank",
                 status="run",
-                detail="Rank mutant epitopes, fusions, and SVs into vaccine peptide candidates.",
+                detail="Run Vaxrank preserving standalone isovar/ CSV, topiary/ epitope TSV, and tumor_board_dossier.json.",
             ),
         )
         return RouteDecision(
             path_id=PATH_MULTIMODAL,
-            reason=f"Multi-modality manifest ({req.manifest}) detected — compiling multi-container runplz workflow via magnetar.",
+            reason=f"Multi-modality manifest ({req.manifest}) detected — compiling multi-container runplz workflow and unified finalize via magnetar.",
             runs_magnetar=True,
             runs_vaxrank=True,
             steps=steps,
-            commands=(wf_cmd, tuple(asm_cmd)),
+            commands=(wf_cmd, tuple(fin_cmd)),
             warnings=tuple(warnings),
             output_dir=req.output_dir,
         )
