@@ -17,11 +17,12 @@ It handles raw sequencing inputs across local and cloud storage (`local`, `s3://
 | **Somatic SNVs & indels** | `mutect2` (GATK) | `strelka2` | `--vcf` |
 | **Matched germline** | `bcftools-germline` | — | `--germline-vcf` (Isovar cis-phasing) |
 | **Somatic structural variants** | `manta` (short-read) / `sniffles2` (long-read) | `delly` | Repeatable `--vcf` |
-| **Purity / CN / clonality** | — | `purple` (wires CN into LILAC), `facets` | `--clonality-input`, `--tumor-purity` |
+| **Purity / CN / clonality** | — | `purple` (AMBER+COBALT+PURPLE, wires CN into LILAC & emits `purity_evidence.json`), `sequenza` (cross-species CN), `facets` | `--clonality-input`, `--cn-segments`, `--purity-evidence` |
 | **Chimeric RNA & fusions** | `star` (2-pass `--chimSegmentMin 12`) + `arriba` | `star-fusion` | `--bam` (Isovar + SV-RNA), `--fusions` |
 | **MHC typing, DNA LOH & BAF** | Hartwig `lilac` v2.0.1 + `mhc-baf` (`chr6p` + `B2M`) | `t1k-dna`, `lohhla` | `--mhc-alleles-file`, `--mhc-allele-status` |
 | **MHC RNA ASE & APM** | `t1k-rna` (patient-allele-filtered + `TAP1`/`TAP2`) | `arcashla` | Merged into `--mhc-allele-status` |
 | **Bulk linear TPM** | [`piscem`](https://github.com/COMBINE-lab/piscem) + `piscem-infer` (short-read) / [`oarfish`](https://github.com/COMBINE-lab/oarfish) (long-read) | `kallisto`, `salmon` | `--gene-expression` |
+| **Bulk RNA context & purity** | — | `trufflepig` (included in `openvax-clinical` preset) | Merged into `--purity-evidence` |
 
 ## Quick start
 
@@ -52,8 +53,9 @@ openvax2 run \
   --preset mhc-rna --backend colab \
   --output gs://my-bucket/colo829 --dry-run
 
-# Assemble completed tool outputs into ready-to-run Vaxrank flags
+# Assemble completed tool outputs into ready-to-run Vaxrank flags (or run Vaxrank directly with --run-vaxrank)
 openvax2 assemble ./openvax2_out --sample COLO829
+openvax2 assemble ./openvax2_out --sample COLO829 --run-vaxrank --vaxrank-output-dir ./vaxrank_out --vaxrank-arg=--mhc-predictor --vaxrank-arg=mhcflurry
 
 # Inspect or resolve a shared DNA/RNA tumor purity evidence record (docs/purity-evidence.md)
 openvax2 purity inspect docs/examples/purity_evidence/conflicting_assays.v1.json

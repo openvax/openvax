@@ -15,10 +15,12 @@
 from .assemble import (
     AssembledVaxrankInputs,
     assemble_vaxrank_inputs,
+    build_vaxrank_command,
     discover_outputs,
     normalize_ensembl_id,
     rollup_gencode_quant_to_gene_tsv,
     rollup_oarfish_gencode_to_gene_tsv,
+    run_vaxrank,
 )
 from .intake import (
     IntakeItem,
@@ -122,6 +124,7 @@ __all__ = [
     "assemble_vaxrank_inputs",
     "build_command",
     "build_plan",
+    "build_vaxrank_command",
     "classify_clinical_uris",
     "compute_ccf_purity_sensitivity",
     "detect_file_format",
@@ -145,6 +148,7 @@ __all__ = [
     "rollup_gencode_quant_to_gene_tsv",
     "rollup_oarfish_gencode_to_gene_tsv",
     "run_pipeline",
+    "run_vaxrank",
     "save_purity_evidence_record",
     "select_purity_for_dna_ccf",
     "tool_inputs_satisfied",

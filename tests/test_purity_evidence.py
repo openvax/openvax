@@ -322,14 +322,15 @@ def test_purple_and_trufflepig_adapters_and_assemble_cli_integration(tmp_path, c
     assert tp_missing.uncertainty.status == "unavailable"
     assert tp_missing.qc.status == "unavailable"
 
-    # 3. assemble_vaxrank_inputs discovers *.purple.purity.tsv and emits --tumor-purity cleanly
+    # 3. assemble_vaxrank_inputs discovers *.purple.purity.tsv and emits --purity-evidence (Vaxrank v3.131+)
     run_out = tmp_path / "run_out"
     (run_out / "purple").mkdir(parents=True)
     (run_out / "purple" / "P1.purple.purity.tsv").write_text(purple_tsv.read_text(encoding="utf-8"), encoding="utf-8")
     assembled = assemble_vaxrank_inputs(run_out, sample="P1")
     assert assembled.tumor_purity == pytest.approx(0.64)
     assert assembled.purity_evidence_path is not None and Path(assembled.purity_evidence_path).is_file()
-    assert "--tumor-purity" in assembled.recommended_vaxrank_flags
+    assert "--purity-evidence" in assembled.recommended_vaxrank_flags
+    assert "--tumor-purity" not in assembled.recommended_vaxrank_flags
 
     # assemble_vaxrank_inputs refuses RNA-only purity_evidence.json unless allow_rna_purity_proxy=True
     rna_out = tmp_path / "rna_only_out"
@@ -339,12 +340,15 @@ def test_purple_and_trufflepig_adapters_and_assemble_cli_integration(tmp_path, c
     )
     asm_no_proxy = assemble_vaxrank_inputs(rna_out, sample="SPEC-SYN-002")
     assert asm_no_proxy.tumor_purity is None
+    assert "--purity-evidence" not in asm_no_proxy.recommended_vaxrank_flags
     assert "--tumor-purity" not in asm_no_proxy.recommended_vaxrank_flags
     assert any("allow_rna_proxy=True" in w for w in asm_no_proxy.warnings)
 
     asm_with_proxy = assemble_vaxrank_inputs(rna_out, sample="SPEC-SYN-002", allow_rna_purity_proxy=True)
     assert asm_with_proxy.tumor_purity == pytest.approx(0.44)
-    assert "--tumor-purity" in asm_with_proxy.recommended_vaxrank_flags
+    assert "--purity-evidence" in asm_with_proxy.recommended_vaxrank_flags
+    assert "--allow-rna-purity-proxy" in asm_with_proxy.recommended_vaxrank_flags
+    assert "--tumor-purity" not in asm_with_proxy.recommended_vaxrank_flags
 
     # 4. CLI `openvax2 purity inspect` and `openvax2 purity select`
     assert cli_main(["purity", "inspect", str(EXAMPLES_DIR / "conflicting_assays.v1.json"), "--json"]) == 0

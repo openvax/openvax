@@ -279,7 +279,7 @@ def test_render_runplz_script_valid_python_with_cram_cloud_sync_and_modern_tools
     assert '"-T", str(ref_fa)' in script  # CRAM decoding support
     assert "--wildcards" not in script  # portable tarfile extraction for LILAC
     assert script.index("manifest_path.write_text(") < script.index('manifest["cloud_sync"] = sync_outputs_to_cloud(')
-    assert script.index('if "minibwa" in stages:') < script.index("Prepare MHC + APM BAM slices")
+    assert script.index('if "minibwa" in stages') < script.index("Prepare MHC + APM BAM slices")
 
     cmd = build_command("/tmp/openvax2_pipeline.py", staging_dir="/tmp/stage", backend="colab", runplz_bin="/bin/runplz")
     assert cmd == ("/bin/runplz", "--outputs-dir", "/tmp/stage", "colab", "/tmp/openvax2_pipeline.py")
@@ -540,3 +540,308 @@ def test_rendered_script_helpers_and_cram_rna_support(tmp_path, monkeypatch):
     custom_work = tmp_path / "custom_work"
     monkeypatch.setenv("OPENVAX2_WORK_DIR", str(custom_work))
     assert mod._resolve_remote_work_dir() == custom_work
+
+
+def test_clinical_preset_sequenza_trufflepig_and_real_purple_rendering():
+    # Clinical preset chains minibwa -> mutect2/manta -> purple -> lilac + piscem -> trufflepig
+    plan = build_plan(
+        PipelineInputs(
+            sample="CLIN_01",
+            tumor_dna_fastq_1="s3://b/t1.fq.gz",
+            tumor_dna_fastq_2="s3://b/t2.fq.gz",
+            normal_dna_fastq_1="s3://b/n1.fq.gz",
+            normal_dna_fastq_2="s3://b/n2.fq.gz",
+            rna_fastq_1="s3://b/r1.fq.gz",
+            rna_fastq_2="s3://b/r2.fq.gz",
+            cancer_type="LUAD",
+        ),
+        preset="openvax-clinical",
+        backend="brev",
+    )
+    assert plan.tool_names == (
+        "minibwa",
+        "mutect2",
+        "bcftools-germline",
+        "manta",
+        "purple",
+        "lilac",
+        "mhc-baf",
+        "star",
+        "arriba",
+        "t1k-rna",
+        "piscem",
+        "trufflepig",
+    )
+    assert any("merged into a single multi-assay purity_evidence.json" in n for n in plan.notes)
+
+    script = render_runplz_script(plan)
+    ast.parse(script)
+    assert "amber_jar" in script and "cobalt_jar" in script and "purple_jar" in script
+    assert '"-somatic_vcf"' in script and '"-somatic_sv_vcf"' in script
+    assert "ensure_hmf_resources" in script
+    assert '"trufflepig"' in script and '"--no-figures"' in script
+    assert "rna_unpaired.fastq.gz" in script  # single-end RNA BAM fix
+    assert "rna_for_arriba.bam" in script  # CRAM decoding for Arriba
+    assert "stage_already_done" in script and "record_stage_error" in script
+
+    # Cross-species Sequenza + FACETS (with snp_panel_vcf) render valid Python
+    cn_plan = build_plan(
+        PipelineInputs(
+            sample="CN_01",
+            tumor_dna_bam="/data/t.bam",
+            normal_dna_bam="/data/n.bam",
+            snp_panel_vcf="/refs/common_snps.vcf.gz",
+        ),
+        tools=("sequenza", "facets"),
+        backend="local",
+    )
+    cn_script = render_runplz_script(cn_plan)
+    ast.parse(cn_script)
+    assert "sequenza-utils" in cn_script and "sequenza.results" in cn_script
+    assert "snp-pileup" in cn_script and "library(facets)" in cn_script
+
+    # Standalone Trufflepig from existing_gene_expression works without running piscem
+    tp_plan = build_plan(
+        PipelineInputs(sample="TP_ONLY", existing_gene_expression="/data/gene_expression.tsv"),
+        tools=("trufflepig",),
+        backend="local",
+    )
+    assert tp_plan.tool_names == ("trufflepig",)
+
+
+def test_intake_and_assembly_multi_assay_purity_cn_segments_and_existing_inputs(tmp_path):
+    # Intake classifies Sequenza *_segments.txt and hyphenated Trufflepig *-purity-evidence.json
+    report = classify_clinical_uris([
+        "s3://b/P1/P1_segments.txt",
+        "s3://b/P1/P1-purity-evidence.json",
+        "s3://b/P1/mhc_allele_status.json",
+    ])
+    slots = report.slots_dict()
+    assert slots["existing_cn_segments"] == "s3://b/P1/P1_segments.txt"
+    assert slots["existing_purity_evidence"] == "s3://b/P1/P1-purity-evidence.json"
+    assert slots["existing_mhc_status"] == "s3://b/P1/mhc_allele_status.json"
+
+    # Multi-assay assembly merges PURPLE DNA purity + Trufflepig hyphenated RNA purity without averaging
+    out_dir = tmp_path / "clinical_out"
+    (out_dir / "purple").mkdir(parents=True)
+    (out_dir / "purple" / "P1.purple.purity.tsv").write_text(
+        "purity\tnormFactor\tscore\tdiploidProportion\tploidy\tgender\tstatus\tpolyclonalProportion\tminPurity\tmaxPurity\n"
+        "0.72\t1.0\t0.1\t0.8\t2.0\tMALE\tNORMAL\t0.05\t0.66\t0.78\n",
+        encoding="utf-8",
+    )
+    (out_dir / "trufflepig").mkdir()
+    (out_dir / "trufflepig" / "P1-purity-evidence.json").write_text(
+        json.dumps({
+            "schema": "openvax2.purity_evidence.v1",
+            "schema_version": 1,
+            "specimen_id": "P1",
+            "estimates": [{
+                "estimate_id": "trufflepig-rna-1",
+                "specimen": {"specimen_id": "P1", "aliquot_id": "RNA-1"},
+                "assay": "rna_bulk",
+                "modality": "rna",
+                "quantity": "rna_tumor_content_estimate",
+                "units": "fraction_of_rna_reference_calibrated",
+                "point_estimate": 0.42,
+                "uncertainty": {
+                    "status": "interval",
+                    "lower": 0.30,
+                    "upper": 0.55,
+                    "interval_type": "method_spread",
+                    "confidence_level": None,
+                    "is_calibrated_ci": False,
+                    "notes": "",
+                },
+                "method": {"name": "trufflepig", "version": "0.12.0"},
+                "qc": {"status": "pass", "flags": [], "caveats": []},
+                "source": None,
+                "notes": [],
+            }],
+            "conflicts": [],
+            "notes": [],
+        }),
+        encoding="utf-8",
+    )
+    (out_dir / "sequenza").mkdir()
+    (out_dir / "sequenza" / "P1_segments.txt").write_text("chromosome\tstart.pos\tend.pos\tCNt\tA\tB\nchr1\t1\t1000\t2\t1\t1\n", encoding="utf-8")
+
+    existing = PipelineInputs(
+        sample="P1",
+        existing_vcf="/data/preexisting_somatic.vcf.gz",
+        existing_germline_vcf="/data/preexisting_germline.vcf.gz",
+        existing_mhc_alleles=("HLA-A*02:01", "HLA-B*07:02"),
+        cancer_type="LUAD",
+    )
+    assembled = assemble_vaxrank_inputs(out_dir, sample="P1", existing_inputs=existing)
+    assert assembled.vcf_paths == ("/data/preexisting_somatic.vcf.gz",)
+    assert assembled.germline_vcf_path == "/data/preexisting_germline.vcf.gz"
+    assert assembled.cn_segments_path and assembled.cn_segments_path.endswith("P1_segments.txt")
+    assert assembled.tumor_purity == pytest.approx(0.72)  # DNA selected without averaging with 0.42 RNA
+    assert assembled.purity_evidence_path is not None
+    merged_rec = json.loads(Path(assembled.purity_evidence_path).read_text(encoding="utf-8"))
+    assert len(merged_rec["estimates"]) == 2
+    assert any(c["kind"] == "cross_assay_discordance" for c in merged_rec["conflicts"])
+    flags = list(assembled.recommended_vaxrank_flags)
+    assert "--vcf" in flags and "/data/preexisting_somatic.vcf.gz" in flags
+    assert "--germline-vcf" in flags
+    assert "--cn-segments" in flags
+    assert "--purity-evidence" in flags
+    assert "--tumor-purity" not in flags
+    assert "--cancer-type" in flags and "LUAD" in flags
+    assert "--mhc-alleles-file" in flags
+
+
+def test_end_to_end_local_execution_resume_and_vaxrank_handoff(tmp_path, monkeypatch):
+    """Execute a rendered openvax2 pipeline end-to-end locally through piscem -> trufflepig -> assemble -> vaxrank."""
+    bin_dir = tmp_path / "fake_bin"
+    bin_dir.mkdir()
+    call_log = tmp_path / "calls.jsonl"
+
+    # Minimal shims on PATH simulating piscem, piscem-infer, trufflepig, and vaxrank
+    (bin_dir / "piscem").write_text(
+        f"""#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+with open({str(call_log)!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({{"tool": "piscem", "argv": sys.argv[1:]}}) + "\\n")
+if sys.argv[1] == "map-bulk":
+    out_stem = sys.argv[sys.argv.index("-o") + 1]
+    Path(out_stem + ".rad").write_text("rad", encoding="utf-8")
+""",
+        encoding="utf-8",
+    )
+    (bin_dir / "piscem-infer").write_text(
+        f"""#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+with open({str(call_log)!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({{"tool": "piscem-infer", "argv": sys.argv[1:]}}) + "\\n")
+out_pref = sys.argv[sys.argv.index("-o") + 1]
+Path(out_pref + ".quant").write_text(
+    "target_name\\tlen\\teelen\\ttpm\\tecount\\n"
+    "ENST00000123456.1|ENSG00000123456.1|-|-|BRAF-201|BRAF|1000|\\t1000\\t800\\t50.0\\t200\\n",
+    encoding="utf-8",
+)
+""",
+        encoding="utf-8",
+    )
+    (bin_dir / "trufflepig").write_text(
+        f"""#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+with open({str(call_log)!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({{"tool": "trufflepig", "argv": sys.argv[1:]}}) + "\\n")
+out_dir = Path(sys.argv[sys.argv.index("--output-dir") + 1])
+sample = sys.argv[sys.argv.index("--sample-id") + 1]
+out_dir.mkdir(parents=True, exist_ok=True)
+(out_dir / f"{{sample}}-purity-evidence.json").write_text(json.dumps({{
+    "schema": "openvax2.purity_evidence.v1",
+    "schema_version": 1,
+    "specimen_id": sample,
+    "estimates": [{{
+        "estimate_id": "tp-rna-1",
+        "specimen": {{"specimen_id": sample, "aliquot_id": "RNA-A"}},
+        "assay": "rna_bulk",
+        "modality": "rna",
+        "quantity": "rna_tumor_content_estimate",
+        "units": "fraction_of_rna_reference_calibrated",
+        "point_estimate": 0.52,
+        "uncertainty": {{
+            "status": "interval",
+            "lower": 0.36,
+            "upper": 0.68,
+            "interval_type": "method_spread",
+            "confidence_level": None,
+            "is_calibrated_ci": False,
+            "notes": "",
+        }},
+        "method": {{"name": "trufflepig", "version": "0.12.0"}},
+        "qc": {{"status": "pass", "flags": [], "caveats": []}},
+        "source": None,
+        "notes": [],
+    }}],
+    "conflicts": [],
+    "notes": [],
+}}), encoding="utf-8")
+""",
+        encoding="utf-8",
+    )
+    vaxrank_args_file = tmp_path / "vaxrank_argv.json"
+    vaxrank_shim = bin_dir / "vaxrank"
+    vaxrank_shim.write_text(
+        f"""#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+Path({str(vaxrank_args_file)!r}).write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
+""",
+        encoding="utf-8",
+    )
+    for exe in bin_dir.iterdir():
+        exe.chmod(0o755)
+
+    monkeypatch.setenv("PATH", f"{bin_dir}:{Path('/usr/bin')}:{Path('/bin')}")
+
+    cdna = tmp_path / "cdna.fa"
+    cdna.write_text(">ENST00000123456.1|ENSG00000123456.1|-|-|BRAF-201|BRAF|1000|\nACGTACGT\n", encoding="utf-8")
+    rna_r1 = tmp_path / "r1.fastq"
+    rna_r1.write_text("@read1\nACGT\n+\nIIII\n", encoding="utf-8")
+    somatic_vcf = tmp_path / "somatic.vcf"
+    somatic_vcf.write_text("##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n", encoding="utf-8")
+    cn_segs = tmp_path / "E2E_segments.txt"
+    cn_segs.write_text("chromosome\tstart.pos\tend.pos\tCNt\tA\tB\nchr7\t1\t1000\t2\t1\t1\n", encoding="utf-8")
+
+    out_dir = tmp_path / "pipeline_out"
+    vr_out = tmp_path / "vaxrank_out"
+    plan = build_plan(
+        PipelineInputs(
+            sample="E2E_01",
+            rna_fastq_1=str(rna_r1),
+            transcriptome_fasta=str(cdna),
+            existing_vcf=str(somatic_vcf),
+            existing_cn_segments=str(cn_segs),
+            existing_mhc_alleles=("HLA-A*02:01",),
+            allow_rna_purity_proxy=True,
+            cancer_type="SKCM",
+        ),
+        output=str(out_dir),
+        tools=("piscem", "trufflepig"),
+        backend="local",
+    )
+
+    res1 = run_pipeline(
+        plan,
+        execute=True,
+        resume=True,
+        fail_fast=True,
+        execute_vaxrank=True,
+        vaxrank_bin=str(vaxrank_shim),
+        vaxrank_output_dir=vr_out,
+        vaxrank_extra_args=("--mhc-predictor", "random"),
+    )
+    assert res1.executed is True
+    assert res1.returncode == 0
+    assert res1.vaxrank_returncode == 0
+    assert res1.assembled is not None
+    assert (out_dir / "gene_expression.tsv").is_file()
+    assert (out_dir / "trufflepig" / "E2E_01-purity-evidence.json").is_file()
+
+    vr_argv = json.loads(vaxrank_args_file.read_text(encoding="utf-8"))
+    assert "--vcf" in vr_argv and str(somatic_vcf) in vr_argv
+    assert "--gene-expression" in vr_argv
+    assert "--cn-segments" in vr_argv and str(cn_segs) in vr_argv
+    assert "--purity-evidence" in vr_argv
+    assert "--allow-rna-purity-proxy" in vr_argv
+    assert "--tumor-purity" not in vr_argv
+    assert "--cancer-type" in vr_argv and "SKCM" in vr_argv
+    assert "--output-dir" in vr_argv and str(vr_out) in vr_argv
+    assert "--mhc-predictor" in vr_argv and "random" in vr_argv
+
+    calls_before = len(call_log.read_text(encoding="utf-8").splitlines())
+    # Second run with resume=True must skip both completed stages cleanly
+    res2 = run_pipeline(plan, execute=True, resume=True, execute_vaxrank=False)
+    assert res2.returncode == 0
+    calls_after = len(call_log.read_text(encoding="utf-8").splitlines())
+    assert calls_after == calls_before
+    manifest2 = json.loads((out_dir / "openvax2_manifest.json").read_text(encoding="utf-8"))
+    assert manifest2["stages"]["piscem"].get("resumed") is True
+    assert manifest2["stages"]["trufflepig"].get("resumed") is True

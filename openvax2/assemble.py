@@ -17,20 +17,30 @@ from __future__ import annotations
 import csv
 import importlib
 import json
+import os
 import re
+import shutil
+import subprocess
+import sys
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .purity import (
+    PurityEstimate,
     PurityEvidenceRecord,
     SpecimenIdentity,
+    detect_purity_conflicts,
     load_purity_evidence_record,
     purity_estimate_from_purple_tsv,
     save_purity_evidence_record,
     select_purity_for_dna_ccf,
 )
+
+if TYPE_CHECKING:
+    from .planner import PipelineInputs
 
 _ENSEMBL_NUM_VER_RE = re.compile(r"^(ENS[A-Z0-9]*?)\.\d+(?=$|_)", re.IGNORECASE)
 _GENCODE_TX_RE = re.compile(r"^ENS[A-Z]*T\d+(?:\.\d+)?(?:_PAR_Y)?$", re.IGNORECASE)
@@ -187,8 +197,10 @@ class AssembledVaxrankInputs:
     fusions_path: str | None = None
     fusions_paths: tuple[str, ...] = field(default_factory=tuple)
     clonality_input_path: str | None = None
+    cn_segments_path: str | None = None
     purity_evidence_path: str | None = None
     tumor_purity: float | None = None
+    cancer_type: str | None = None
     mhc_alleles_path: str | None = None
     mhc_allele_status_path: str | None = None
     mhc_baf_audit_path: str | None = None
@@ -223,6 +235,7 @@ def discover_outputs(output_dir: str | Path) -> dict[str, list[Path]]:
         "rna_bam": [],
         "fusions": [],
         "clonality": [],
+        "cn_segments": [],
         "purity_evidence": [],
         "lilac": [],
         "t1k_dna": [],
@@ -281,8 +294,13 @@ def discover_outputs(output_dir: str | Path) -> dict[str, list[Path]]:
                 found["rna_bam"].append(path)
         elif name_l in ("fusions.tsv", "star-fusion.fusion_predictions.tsv", "star-fusion.fusion_predictions.abridged.tsv"):
             found["fusions"].append(path)
-        elif name_l.endswith(".purple.purity.tsv") or ("purity_evidence" in name_l and name_l.endswith(".json")):
+        elif (
+            name_l.endswith(".purple.purity.tsv")
+            or (("purity_evidence" in name_l or "purity-evidence" in name_l) and name_l.endswith(".json"))
+        ):
             found["purity_evidence"].append(path)
+        elif name_l.endswith("_segments.txt") or ("cn_segments" in name_l and name_l.endswith((".tsv", ".txt"))):
+            found["cn_segments"].append(path)
         elif any(tok in name_l for tok in ("facets", "purple.cnv.somatic")) and name_l.endswith((".tsv", ".csv")):
             found["clonality"].append(path)
     return found
@@ -310,17 +328,18 @@ def assemble_vaxrank_inputs(
     purity_aliquot_id: str | None = None,
     allow_rna_purity_proxy: bool = False,
     reference_fallback: str | None = None,
+    cancer_type: str | None = None,
+    existing_inputs: PipelineInputs | None = None,
     genome=None,
 ) -> AssembledVaxrankInputs:
     """Assemble ``openvax2`` tool outputs into canonical Vaxrank-ready inputs & flags.
 
-    Emits Vaxrank v3.130+ harmonized CLI flags (repeatable ``--vcf`` for both
+    Emits Vaxrank v3.131+ harmonized CLI flags (repeatable ``--vcf`` for both
     small variants and structural variants, repeatable ``--fusions``,
-    ``--gene-expression``, and ``--reference-fallback`` when pairing ``--bam``
-    with ``--gene-expression``). When ``vaxrank`` is installed, uses Vaxrank's
-    canonical ``mhcgnomes``-backed LILAC/T1K/LOHHLA/arcasHLA bundle merger and
-    transcript-to-gene TPM roll-up; otherwise falls back cleanly to pure-Python
-    assembly.
+    ``--gene-expression``, ``--reference-fallback``, ``--cn-segments``, and
+    ``--purity-evidence`` with optional ``--purity-aliquot-id`` /
+    ``--allow-rna-purity-proxy``). Carries forward pre-existing inputs supplied
+    in ``existing_inputs`` when upstream stages were skipped.
     """
     if reference_fallback is not None and reference_fallback not in ("never", "rna_alt", "always"):
         raise ValueError(
@@ -330,6 +349,25 @@ def assemble_vaxrank_inputs(
     root = Path(output_dir).expanduser().resolve()
     discovered = discover_outputs(root)
     warnings_list: list[str] = []
+
+    effective_purity_arg = (
+        tumor_purity
+        if tumor_purity is not None
+        else (existing_inputs.tumor_purity if existing_inputs is not None else None)
+    )
+    effective_aliquot_id = (
+        purity_aliquot_id
+        if purity_aliquot_id is not None
+        else (existing_inputs.purity_aliquot_id if existing_inputs is not None else None)
+    )
+    effective_allow_rna_proxy = bool(
+        allow_rna_purity_proxy or (existing_inputs.allow_rna_purity_proxy if existing_inputs is not None else False)
+    )
+    effective_cancer_type = (
+        cancer_type
+        if cancer_type is not None
+        else (existing_inputs.cancer_type if existing_inputs is not None else None)
+    )
 
     mhc_status_path: Path | None = None
     mhc_alleles_path: Path | None = None
@@ -344,9 +382,9 @@ def assemble_vaxrank_inputs(
 
         merged_bundle = None
         for p in discovered["lilac"]:
-            merged_bundle = merge_mhc_allele_status_bundles(merged_bundle, load_mhc_status_from_tool(p, "lilac", tumor_purity=tumor_purity))
+            merged_bundle = merge_mhc_allele_status_bundles(merged_bundle, load_mhc_status_from_tool(p, "lilac", tumor_purity=effective_purity_arg))
         for p in discovered["lohhla"]:
-            merged_bundle = merge_mhc_allele_status_bundles(merged_bundle, load_mhc_status_from_tool(p, "lohhla", tumor_purity=tumor_purity))
+            merged_bundle = merge_mhc_allele_status_bundles(merged_bundle, load_mhc_status_from_tool(p, "lohhla", tumor_purity=effective_purity_arg))
         if merged_bundle is None and discovered["t1k_dna"]:
             dna_candidates = _prefer_t1k_genotype_files(discovered["t1k_dna"])
             dna_paths = sorted(dna_candidates, key=lambda p: (0 if "tumor" in p.name.lower() else 1, p.name))
@@ -359,9 +397,9 @@ def assemble_vaxrank_inputs(
                 source_path=t1k_dna.source_path,
             )
         for p in _prefer_t1k_genotype_files(discovered["t1k_rna"]):
-            merged_bundle = merge_mhc_allele_status_bundles(merged_bundle, load_mhc_status_from_tool(p, "t1k", tumor_purity=tumor_purity))
+            merged_bundle = merge_mhc_allele_status_bundles(merged_bundle, load_mhc_status_from_tool(p, "t1k", tumor_purity=effective_purity_arg))
         for p in discovered["arcashla"]:
-            merged_bundle = merge_mhc_allele_status_bundles(merged_bundle, load_mhc_status_from_tool(p, "arcashla", tumor_purity=tumor_purity))
+            merged_bundle = merge_mhc_allele_status_bundles(merged_bundle, load_mhc_status_from_tool(p, "arcashla", tumor_purity=effective_purity_arg))
 
         if merged_bundle is not None and not merged_bundle.is_empty():
             mhc_status_path = root / "mhc_allele_status.json"
@@ -377,6 +415,13 @@ def assemble_vaxrank_inputs(
                 mhc_alleles_path = root / "mhc_alleles.txt"
                 mhc_alleles_path.write_text("\n".join(alleles_out) + "\n", encoding="utf-8")
             warnings_list.append("Install `vaxrank` to merge multi-assay LILAC/T1K/LOHHLA outputs into mhc_allele_status.json.")
+
+    if mhc_status_path is None and existing_inputs is not None and existing_inputs.existing_mhc_status:
+        mhc_status_path = Path(existing_inputs.existing_mhc_status)
+    if not alleles_out and existing_inputs is not None and existing_inputs.existing_mhc_alleles:
+        alleles_out = list(existing_inputs.existing_mhc_alleles)
+        mhc_alleles_path = root / "mhc_alleles.txt"
+        mhc_alleles_path.write_text("\n".join(alleles_out) + "\n", encoding="utf-8")
 
     gene_expr_path: Path | None = None
     if discovered["gene_expression"]:
@@ -447,49 +492,116 @@ def assemble_vaxrank_inputs(
                 except (OSError, ValueError) as exc:
                     warnings_list.append(f"Could not roll up {qpath.name} to gene TPM: {exc}")
 
-    vcf_paths = tuple(str(p) for p in discovered["somatic_vcf"])
-    sv_vcf_paths = tuple(str(p) for p in discovered["sv_vcf"])
+    if gene_expr_path is None and existing_inputs is not None and existing_inputs.existing_gene_expression:
+        gene_expr_path = Path(existing_inputs.existing_gene_expression)
+
+    vcf_list = [str(p) for p in discovered["somatic_vcf"]]
+    if not vcf_list and existing_inputs is not None and existing_inputs.existing_vcf:
+        vcf_list.append(existing_inputs.existing_vcf)
+    vcf_paths = tuple(vcf_list)
+
+    sv_vcf_list = [str(p) for p in discovered["sv_vcf"]]
+    if not sv_vcf_list and existing_inputs is not None and existing_inputs.existing_sv_vcf:
+        sv_vcf_list.append(existing_inputs.existing_sv_vcf)
+    sv_vcf_paths = tuple(sv_vcf_list)
     sv_vcf_path = sv_vcf_paths[0] if sv_vcf_paths else None
-    germline_vcf_path = str(discovered["germline_vcf"][0]) if discovered["germline_vcf"] else None
-    rna_bam_path = str(discovered["rna_bam"][0]) if discovered["rna_bam"] else None
-    fusions_paths = tuple(str(p) for p in discovered["fusions"])
+
+    germline_vcf_path = str(discovered["germline_vcf"][0]) if discovered["germline_vcf"] else (
+        existing_inputs.existing_germline_vcf if existing_inputs is not None else None
+    )
+    rna_bam_path = str(discovered["rna_bam"][0]) if discovered["rna_bam"] else (
+        (existing_inputs.existing_rna_bam or existing_inputs.rna_bam) if existing_inputs is not None else None
+    )
+
+    fusions_list = [str(p) for p in discovered["fusions"]]
+    if not fusions_list and existing_inputs is not None and existing_inputs.existing_fusions:
+        fusions_list.append(existing_inputs.existing_fusions)
+    fusions_paths = tuple(fusions_list)
     fusions_path = fusions_paths[0] if fusions_paths else None
-    clonality_path = str(discovered["clonality"][0]) if discovered["clonality"] else None
+
+    clonality_path = str(discovered["clonality"][0]) if discovered["clonality"] else (
+        existing_inputs.existing_clonality_input if existing_inputs is not None else None
+    )
+    cn_segments_path = str(discovered["cn_segments"][0]) if discovered["cn_segments"] else (
+        existing_inputs.existing_cn_segments if existing_inputs is not None else None
+    )
     mhc_baf_path = str(discovered["mhc_baf"][0]) if discovered["mhc_baf"] else None
 
     purity_evidence_path: str | None = None
-    resolved_purity = tumor_purity
-    if discovered["purity_evidence"]:
-        json_records = [p for p in discovered["purity_evidence"] if p.name.lower().endswith(".json")]
-        purple_tsvs = [p for p in discovered["purity_evidence"] if p.name.lower().endswith(".purple.purity.tsv")]
-        purity_record: PurityEvidenceRecord | None = None
-        if json_records:
-            purity_evidence_path = str(json_records[0])
+    purity_selection = None
+    resolved_purity = effective_purity_arg
+
+    purity_sources = list(discovered["purity_evidence"])
+    if existing_inputs is not None and existing_inputs.existing_purity_evidence:
+        ext_pe = Path(existing_inputs.existing_purity_evidence)
+        if ext_pe not in purity_sources:
+            purity_sources.append(ext_pe)
+
+    if purity_sources:
+        json_records = [p for p in purity_sources if p.name.lower().endswith(".json")]
+        purple_tsvs = [p for p in purity_sources if p.name.lower().endswith(".purple.purity.tsv")]
+        merged_estimates: list[PurityEstimate] = []
+        seen_eids: set[str] = set()
+        record_specimen_id = sample
+
+        # Avoid double-reading a previously merged top-level purity_evidence.json alongside raw inputs
+        top_merged = root / "purity_evidence.json"
+        non_merged_jsons = [p for p in json_records if p.resolve() != top_merged.resolve()]
+        use_jsons = non_merged_jsons if (non_merged_jsons or purple_tsvs) else json_records
+
+        for jpath in use_jsons:
             try:
-                purity_record = load_purity_evidence_record(json_records[0])
+                loaded_rec = load_purity_evidence_record(jpath)
+                record_specimen_id = loaded_rec.specimen_id or record_specimen_id
+                for est in loaded_rec.estimates:
+                    if est.estimate_id not in seen_eids:
+                        seen_eids.add(est.estimate_id)
+                        merged_estimates.append(est)
             except (OSError, ValueError, TypeError) as exc:
-                warnings_list.append(f"Could not parse purity evidence record {json_records[0].name}: {exc}")
-        elif purple_tsvs:
+                warnings_list.append(f"Could not parse purity evidence record {jpath.name}: {exc}")
+
+        for ptsv in purple_tsvs:
             try:
                 est = purity_estimate_from_purple_tsv(
-                    purple_tsvs[0],
-                    specimen=SpecimenIdentity(specimen_id=sample, aliquot_id=purity_aliquot_id),
+                    ptsv,
+                    specimen=SpecimenIdentity(specimen_id=record_specimen_id, aliquot_id=effective_aliquot_id),
                 )
-                purity_record = PurityEvidenceRecord(specimen_id=sample, estimates=(est,))
-                saved = save_purity_evidence_record(purity_record, root / "purity_evidence.json")
-                purity_evidence_path = str(saved)
+                if est.estimate_id not in seen_eids:
+                    seen_eids.add(est.estimate_id)
+                    merged_estimates.append(est)
             except (OSError, ValueError) as exc:
-                warnings_list.append(f"Could not parse PURPLE purity table {purple_tsvs[0].name}: {exc}")
+                warnings_list.append(f"Could not parse PURPLE purity table {ptsv.name}: {exc}")
 
-        if purity_record is not None and resolved_purity is None:
-            selection = select_purity_for_dna_ccf(
-                purity_record,
-                target_aliquot_id=purity_aliquot_id,
-                allow_rna_proxy=allow_rna_purity_proxy,
+        purity_record: PurityEvidenceRecord | None = None
+        if merged_estimates:
+            # Harmonize specimen_id across multi-source merged estimates when needed
+            normalized_ests = tuple(
+                replace(e, specimen=replace(e.specimen, specimen_id=record_specimen_id))
+                if e.specimen.specimen_id != record_specimen_id
+                else e
+                for e in merged_estimates
             )
-            if selection.selected_purity is not None:
-                resolved_purity = selection.selected_purity
-            warnings_list.extend(selection.warnings)
+            detected_conflicts = detect_purity_conflicts(normalized_ests)
+            purity_record = PurityEvidenceRecord(
+                specimen_id=record_specimen_id,
+                estimates=normalized_ests,
+                conflicts=detected_conflicts,
+            )
+            if len(use_jsons) == 1 and not purple_tsvs:
+                purity_evidence_path = str(use_jsons[0])
+            else:
+                saved = save_purity_evidence_record(purity_record, top_merged)
+                purity_evidence_path = str(saved)
+
+        if purity_record is not None:
+            purity_selection = select_purity_for_dna_ccf(
+                purity_record,
+                target_aliquot_id=effective_aliquot_id,
+                allow_rna_proxy=effective_allow_rna_proxy,
+            )
+            if resolved_purity is None and purity_selection.selected_purity is not None:
+                resolved_purity = purity_selection.selected_purity
+            warnings_list.extend(purity_selection.warnings)
 
     flags: list[str] = []
     emitted_vcfs: list[str] = []
@@ -514,10 +626,21 @@ def assemble_vaxrank_inputs(
         effective_fallback = "always"
     if effective_fallback is not None:
         flags.extend(["--reference-fallback", effective_fallback])
+    if effective_cancer_type:
+        flags.extend(["--cancer-type", effective_cancer_type])
     if clonality_path:
         flags.extend(["--clonality-input", clonality_path])
-    if resolved_purity is not None:
-        flags.extend(["--tumor-purity", str(resolved_purity)])
+    if cn_segments_path:
+        flags.extend(["--cn-segments", cn_segments_path])
+    # Vaxrank v3.131+ accepts --purity-evidence directly (mutually exclusive with --tumor-purity).
+    if effective_purity_arg is not None:
+        flags.extend(["--tumor-purity", str(effective_purity_arg)])
+    elif purity_evidence_path is not None and purity_selection is not None and purity_selection.selected_purity is not None:
+        flags.extend(["--purity-evidence", purity_evidence_path])
+        if effective_aliquot_id:
+            flags.extend(["--purity-aliquot-id", effective_aliquot_id])
+        if purity_selection.vaxrank_allow_rna_purity_proxy:
+            flags.append("--allow-rna-purity-proxy")
 
     manifest_path = root / "vaxrank_inputs.json"
     result = AssembledVaxrankInputs(
@@ -532,8 +655,10 @@ def assemble_vaxrank_inputs(
         fusions_path=fusions_path,
         fusions_paths=fusions_paths,
         clonality_input_path=clonality_path,
+        cn_segments_path=cn_segments_path,
         purity_evidence_path=purity_evidence_path,
         tumor_purity=resolved_purity,
+        cancer_type=effective_cancer_type,
         mhc_alleles_path=str(mhc_alleles_path) if mhc_alleles_path else None,
         mhc_allele_status_path=str(mhc_status_path) if mhc_status_path else None,
         mhc_baf_audit_path=mhc_baf_path,
@@ -549,3 +674,54 @@ def assemble_vaxrank_inputs(
     )
     manifest_path.write_text(json.dumps(result.to_dict(), indent=2), encoding="utf-8")
     return result
+
+
+def build_vaxrank_command(
+    assembled: AssembledVaxrankInputs,
+    *,
+    vaxrank_bin: str | None = None,
+    output_dir: str | Path | None = None,
+    extra_args: Sequence[str] = (),
+) -> tuple[str, ...]:
+    """Build the executable argv tuple to invoke Vaxrank from assembled inputs."""
+    exe = vaxrank_bin or os.environ.get("OPENVAX2_VAXRANK_BIN") or shutil.which("vaxrank")
+    cmd: list[str] = [exe] if exe else [sys.executable, "-m", "vaxrank.cli.entry_point"]
+    cmd.extend(assembled.recommended_vaxrank_flags)
+    extra_list = [str(tok) for tok in extra_args if str(tok)]
+    if output_dir is not None and "--output-dir" not in extra_list:
+        cmd.extend(["--output-dir", str(Path(output_dir).expanduser().resolve())])
+    cmd.extend(extra_list)
+    return tuple(cmd)
+
+
+def run_vaxrank(
+    assembled: AssembledVaxrankInputs,
+    *,
+    vaxrank_bin: str | None = None,
+    output_dir: str | Path | None = None,
+    extra_args: Sequence[str] = (),
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    """Execute Vaxrank directly on ``assembled`` pipeline outputs."""
+    if not assembled.recommended_vaxrank_flags:
+        raise ValueError("Cannot run Vaxrank: no assembled input flags were produced.")
+    cmd = build_vaxrank_command(
+        assembled,
+        vaxrank_bin=vaxrank_bin,
+        output_dir=output_dir,
+        extra_args=extra_args,
+    )
+    if vaxrank_bin and not Path(vaxrank_bin).is_file() and shutil.which(vaxrank_bin) is None:
+        raise FileNotFoundError(f"Vaxrank executable not found: {vaxrank_bin!r}")
+    if not vaxrank_bin and not os.environ.get("OPENVAX2_VAXRANK_BIN") and shutil.which("vaxrank") is None:
+        try:
+            importlib.import_module("vaxrank.cli.entry_point")
+        except ImportError as exc:
+            raise FileNotFoundError(
+                "Vaxrank is not installed on PATH or in this Python environment; "
+                "install `vaxrank` or pass --vaxrank-bin."
+            ) from exc
+    proc = subprocess.run(list(cmd), text=True, check=False)
+    if check and proc.returncode != 0:
+        raise RuntimeError(f"Vaxrank exited with code {proc.returncode}: {' '.join(cmd)}")
+    return proc

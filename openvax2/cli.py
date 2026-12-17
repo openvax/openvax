@@ -22,7 +22,7 @@ import shlex
 import sys
 from collections.abc import Sequence
 
-from .assemble import assemble_vaxrank_inputs
+from .assemble import assemble_vaxrank_inputs, build_vaxrank_command, run_vaxrank
 from .intake import intake_from_sources
 from .planner import PipelineInputs, build_plan
 from .purity import (
@@ -93,6 +93,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--transcriptome-fasta", default=None)
     p_run.add_argument("--annotation-gtf", default=None)
     p_run.add_argument("--star-index", default=None)
+    p_run.add_argument("--snp-panel-vcf", default=None, help="Common-SNP VCF for FACETS snp-pileup.")
+    p_run.add_argument("--cancer-type", default=None, help="Optional cancer type (e.g. SKCM, LUAD) for Trufflepig and Vaxrank.")
     p_run.add_argument("--existing-vcf", default=None)
     p_run.add_argument("--existing-sv-vcf", default=None)
     p_run.add_argument("--existing-germline-vcf", default=None)
@@ -102,6 +104,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--existing-mhc-status", default=None)
     p_run.add_argument("--existing-gene-expression", default=None)
     p_run.add_argument("--existing-clonality-input", default=None)
+    p_run.add_argument("--existing-cn-segments", default=None)
+    p_run.add_argument("--existing-purity-evidence", default=None)
+    p_run.add_argument("--purity-aliquot-id", default=None, help="Target aliquot ID when resolving purity_evidence.json.")
+    p_run.add_argument(
+        "--allow-rna-purity-proxy",
+        action="store_true",
+        help="Explicitly authorize RNA-derived purity proxy fallback for Vaxrank direct DNA CCF.",
+    )
     p_run.add_argument("--preset", default="auto", choices=list(PRESETS))
     p_run.add_argument("--tools", default=None, help="Comma-separated tool override (e.g. minibwa,manta,lilac,piscem).")
     p_run.add_argument("--skip-tools", default=None, help="Comma-separated tools to skip.")
@@ -111,6 +121,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--runplz-bin", default=None)
     p_run.add_argument("--max-runtime-seconds", type=int, default=5400)
     p_run.add_argument("--no-high-mem", action="store_true")
+    p_run.add_argument("--force", action="store_true", help="Re-run stages instead of resuming completed outputs.")
+    p_run.add_argument("--fail-fast", action="store_true", help="Stop immediately on the first stage failure.")
+    p_run.add_argument("--run-vaxrank", action="store_true", help="Execute Vaxrank automatically on assembled outputs after pipeline completion.")
+    p_run.add_argument("--vaxrank-bin", default=None, help="Optional explicit path to the vaxrank executable.")
+    p_run.add_argument("--vaxrank-output-dir", default=None, help="Output directory for Vaxrank when --run-vaxrank is set.")
+    p_run.add_argument("--vaxrank-arg", action="append", default=None, metavar="ARG", help="Extra flag/value forwarded to Vaxrank (repeatable).")
     p_run.add_argument("--dry-run", action="store_true", help="Write plan and runplz script without executing.")
     p_run.add_argument("--json", dest="output_json", action="store_true", help="Print JSON output.")
 
@@ -131,6 +147,11 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("never", "rna_alt", "always"),
         help="Explicit --reference-fallback policy emitted for Vaxrank (default: 'always' when pairing --bam with --gene-expression).",
     )
+    p_asm.add_argument("--cancer-type", default=None, help="Optional cancer type forwarded to Vaxrank (--cancer-type).")
+    p_asm.add_argument("--run-vaxrank", action="store_true", help="Invoke Vaxrank directly on the assembled inputs.")
+    p_asm.add_argument("--vaxrank-bin", default=None, help="Optional explicit path to the vaxrank executable.")
+    p_asm.add_argument("--vaxrank-output-dir", default=None, help="Output directory for Vaxrank when --run-vaxrank is set.")
+    p_asm.add_argument("--vaxrank-arg", action="append", default=None, metavar="ARG", help="Extra flag/value forwarded to Vaxrank (repeatable).")
     p_asm.add_argument("--json", dest="output_json", action="store_true")
 
     # purity
@@ -220,13 +241,41 @@ def main(argv: Sequence[str] | None = None) -> int:
             purity_aliquot_id=args.purity_aliquot_id,
             allow_rna_purity_proxy=args.allow_rna_purity_proxy,
             reference_fallback=args.reference_fallback,
+            cancer_type=args.cancer_type,
         )
+        vaxrank_cmd: tuple[str, ...] | None = None
+        vaxrank_rc: int | None = None
+        if args.run_vaxrank:
+            try:
+                vaxrank_cmd = build_vaxrank_command(
+                    assembled,
+                    vaxrank_bin=args.vaxrank_bin,
+                    output_dir=args.vaxrank_output_dir,
+                    extra_args=args.vaxrank_arg or (),
+                )
+                proc = run_vaxrank(
+                    assembled,
+                    vaxrank_bin=args.vaxrank_bin,
+                    output_dir=args.vaxrank_output_dir,
+                    extra_args=args.vaxrank_arg or (),
+                    check=True,
+                )
+                vaxrank_rc = proc.returncode
+            except (ValueError, FileNotFoundError, RuntimeError) as exc:
+                print(f"openvax2: error: {exc}", file=sys.stderr)
+                raise SystemExit(2) from exc
         if args.output_json:
-            print(json.dumps(assembled.to_dict(), indent=2))
+            payload = assembled.to_dict()
+            if vaxrank_cmd is not None:
+                payload["vaxrank_command"] = list(vaxrank_cmd)
+                payload["vaxrank_returncode"] = vaxrank_rc
+            print(json.dumps(payload, indent=2))
         else:
             print(f"Assembled Vaxrank inputs in {assembled.output_dir}:")
             if assembled.recommended_vaxrank_flags:
                 print(f"  vaxrank {shlex.join(assembled.recommended_vaxrank_flags)}")
+            if vaxrank_cmd is not None:
+                print(f"  Executed Vaxrank (rc={vaxrank_rc}): {shlex.join(vaxrank_cmd)}")
             for w in assembled.warnings:
                 print(f"  Warning: {w}", file=sys.stderr)
         return 0
@@ -318,10 +367,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             "sample", "species", "genome_build", "tumor_dna_fastq_1", "tumor_dna_fastq_2",
             "normal_dna_fastq_1", "normal_dna_fastq_2", "tumor_dna_bam", "normal_dna_bam",
             "rna_fastq_1", "rna_fastq_2", "rna_sra_url", "rna_bam", "reference_fasta",
-            "transcriptome_fasta", "annotation_gtf", "star_index", "existing_vcf",
-            "existing_sv_vcf", "existing_germline_vcf", "existing_rna_bam", "existing_fusions",
-            "existing_mhc_status", "existing_gene_expression", "existing_clonality_input",
-            "tumor_purity",
+            "transcriptome_fasta", "annotation_gtf", "star_index", "snp_panel_vcf",
+            "cancer_type", "existing_vcf", "existing_sv_vcf", "existing_germline_vcf",
+            "existing_rna_bam", "existing_fusions", "existing_mhc_status",
+            "existing_gene_expression", "existing_clonality_input",
+            "existing_cn_segments", "existing_purity_evidence",
+            "tumor_purity", "purity_aliquot_id",
         )
         for field_name in explicit_fields:
             val = getattr(args, field_name)
@@ -329,6 +380,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 merged_kwargs[field_name] = val
         if args.long_reads:
             merged_kwargs["long_reads"] = True
+        if args.allow_rna_purity_proxy:
+            merged_kwargs["allow_rna_purity_proxy"] = True
         if args.existing_mhc_alleles:
             merged_kwargs["existing_mhc_alleles"] = tuple(
                 tok.strip() for tok in args.existing_mhc_alleles.split(",") if tok.strip()
@@ -349,7 +402,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 max_runtime_seconds=args.max_runtime_seconds,
                 local_staging_dir=args.staging_dir,
             )
-            result = run_pipeline(plan, execute=not args.dry_run, runplz_bin=args.runplz_bin)
+            result = run_pipeline(
+                plan,
+                execute=not args.dry_run,
+                runplz_bin=args.runplz_bin,
+                resume=not args.force,
+                fail_fast=args.fail_fast,
+                execute_vaxrank=args.run_vaxrank,
+                vaxrank_bin=args.vaxrank_bin,
+                vaxrank_output_dir=args.vaxrank_output_dir,
+                vaxrank_extra_args=args.vaxrank_arg or (),
+            )
         except (ValueError, FileNotFoundError, RuntimeError) as exc:
             print(f"openvax2: error: {exc}", file=sys.stderr)
             raise SystemExit(2) from exc

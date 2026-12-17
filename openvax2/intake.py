@@ -66,6 +66,8 @@ _GENOMIC_EXTENSIONS = (
     ".tsv.gz",
     ".sf",
     ".csv",
+    ".txt",
+    ".json",
     ".hla4digits",
     ".hlagenotype4digits",
     ".expression",
@@ -120,6 +122,8 @@ class IntakeReport:
             "existing_gene_expression",
             "existing_mhc_status",
             "existing_clonality_input",
+            "existing_cn_segments",
+            "existing_purity_evidence",
             "reference_fasta",
             "annotation_gtf",
         )
@@ -426,8 +430,19 @@ def classify_clinical_uris(
             elif any(tok in name_l for tok in ("facets", "purple.cnv.somatic")):
                 role = "existing_clonality_input"
                 confidence = "high"
+            elif name_l.endswith("_segments.txt") or "cn_segments" in name_l:
+                role = "existing_cn_segments"
+                confidence = "high"
             elif any(tok in low for tok in ("abundance.tsv", "quant.sf", "gene_expression", "tpm", "kallisto", "salmon", "piscem", "oarfish")):
                 role = "existing_gene_expression"
+                confidence = "high"
+
+        elif fmt == "json":
+            if "purity_evidence" in name_l or "purity-evidence" in name_l:
+                role = "existing_purity_evidence"
+                confidence = "high"
+            elif "mhc_allele_status" in name_l:
+                role = "existing_mhc_status"
                 confidence = "high"
 
         elif fmt == "fasta":
@@ -498,7 +513,12 @@ def intake_from_sources(
                 text = p.read_text(encoding="utf-8", errors="ignore")
                 try:
                     obj = json.loads(text)
-                    collected_uris.extend(extract_uris_from_text(json.dumps(obj)))
+                    if (
+                        isinstance(obj, dict) and obj.get("schema") == "openvax2.purity_evidence.v1"
+                    ) or "mhc_allele_status" in low:
+                        collected_uris.append(str(p))
+                    else:
+                        collected_uris.extend(extract_uris_from_text(json.dumps(obj)))
                 except json.JSONDecodeError:
                     collected_uris.extend(extract_uris_from_text(text))
             elif low.endswith((".txt", ".tsv", ".csv", ".md", ".yaml", ".yml")):
