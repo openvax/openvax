@@ -22,6 +22,11 @@ from .assemble import (
     rollup_oarfish_gencode_to_gene_tsv,
     run_vaxrank,
 )
+from .doctor import (
+    CheckItem,
+    DoctorReport,
+    run_doctor,
+)
 from .intake import (
     IntakeItem,
     IntakeReport,
@@ -100,7 +105,9 @@ __all__ = [
     "VAXRANK_INPUT_TARGETS",
     "AssembledVaxrankInputs",
     "CCFSensitivityPoint",
+    "CheckItem",
     "DataURI",
+    "DoctorReport",
     "IntakeItem",
     "IntakeReport",
     "OutputLocation",
@@ -147,6 +154,7 @@ __all__ = [
     "repair_wrapped_uris",
     "rollup_gencode_quant_to_gene_tsv",
     "rollup_oarfish_gencode_to_gene_tsv",
+    "run_doctor",
     "run_pipeline",
     "run_vaxrank",
     "save_purity_evidence_record",

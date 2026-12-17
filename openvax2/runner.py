@@ -327,15 +327,25 @@ def _stage_blocks_for_plan(tools: set[str]) -> str:
             m2_dir = out_dir / "mutect2"
             m2_dir.mkdir(exist_ok=True)
             raw_vcf = work_dir / f"{sample}.mutect2.unfiltered.vcf.gz"
+            f1r2_tar = work_dir / f"{sample}.mutect2.f1r2.tar.gz"
+            ro_model = work_dir / f"{sample}.mutect2.read_orientation_model.tar.gz"
             filt_vcf = m2_dir / f"{sample}.mutect2.somatic_snv_indel.vcf.gz"
-            cmd = [gatk_bin, "Mutect2", "-R", str(ref_fa), "-I", str(tum_full_bam), "-O", str(raw_vcf), "--native-pair-hmm-threads", str(ncpu)]
+            cmd = [
+                gatk_bin, "Mutect2", "-R", str(ref_fa), "-I", str(tum_full_bam),
+                "-O", str(raw_vcf), "--f1r2-tar-gz", str(f1r2_tar),
+                "--native-pair-hmm-threads", str(ncpu),
+            ]
             if norm_full_bam is not None:
                 norm_sm = read_bam_sample_name(norm_full_bam)
                 cmd.extend(["-I", str(norm_full_bam)])
                 if norm_sm:
                     cmd.extend(["-normal", norm_sm])
             run_cmd(cmd)
-            run_cmd([gatk_bin, "FilterMutectCalls", "-R", str(ref_fa), "-V", str(raw_vcf), "-O", str(filt_vcf)])
+            filter_cmd = [gatk_bin, "FilterMutectCalls", "-R", str(ref_fa), "-V", str(raw_vcf), "-O", str(filt_vcf)]
+            if f1r2_tar.is_file():
+                run_cmd([gatk_bin, "LearnReadOrientationModel", "-I", str(f1r2_tar), "-O", str(ro_model)])
+                filter_cmd.extend(["--ob-priors", str(ro_model)])
+            run_cmd(filter_cmd)
             somatic_vcf_path = filt_vcf
             manifest["stages"]["mutect2"] = {"status": "ok", "elapsed_s": round(time.time() - st_t0, 1), "outputs": [str(filt_vcf.relative_to(out_dir))]}
         except Exception as exc:
@@ -571,10 +581,11 @@ def _stage_blocks_for_plan(tools: set[str]) -> str:
             purple_jar = download_file(RESOURCE_URLS["purple_jar"], work_dir / "purple.jar")
             hmf_res = ensure_hmf_resources(work_dir, genome_build, ("amber", "cobalt", "purple", "ensembl"))
             ref_ver = "37" if genome_build == "GRCh37" else "38"
-            ref_ver_tag = f"V{ref_ver}"
             amber_loci = next((p for p in hmf_res.rglob("*GermlineHetPon*.vcf.gz") if p.is_file()), None)
             gc_profile = next((p for p in hmf_res.rglob("*GC_profile*.cnp*") if p.is_file()), None)
             ensembl_dir = next((p.parent for p in hmf_res.rglob("ensembl_gene_data.csv") if p.is_file()), None)
+            driver_panel = next((p for p in hmf_res.rglob("*DriverGenePanel*.tsv") if p.is_file()), None)
+            somatic_hotspots = next((p for p in hmf_res.rglob("*KnownHotspots.somatic*.vcf*") if p.is_file()), None)
             if amber_loci is None or gc_profile is None or ensembl_dir is None:
                 raise RuntimeError(f"Required HMF AMBER/COBALT/PURPLE resources missing under {hmf_res}")
             tum_label = read_bam_sample_name(tum_full_bam) or f"{sample}_tumor"
@@ -589,6 +600,7 @@ def _stage_blocks_for_plan(tools: set[str]) -> str:
                 "java", "-Xmx8G", "-jar", str(amber_jar),
                 "-reference", norm_label, "-reference_bam", str(norm_full_bam),
                 "-tumor", tum_label, "-tumor_bam", str(tum_full_bam),
+                "-ref_genome", str(ref_fa),
                 "-loci", str(amber_loci), "-ref_genome_version", ref_ver,
                 "-output_dir", str(amber_out), "-threads", str(ncpu),
             ])
@@ -596,6 +608,7 @@ def _stage_blocks_for_plan(tools: set[str]) -> str:
                 "java", "-Xmx8G", "-jar", str(cobalt_jar),
                 "-reference", norm_label, "-reference_bam", str(norm_full_bam),
                 "-tumor", tum_label, "-tumor_bam", str(tum_full_bam),
+                "-ref_genome", str(ref_fa),
                 "-gc_profile", str(gc_profile), "-ref_genome_version", ref_ver,
                 "-output_dir", str(cobalt_out), "-threads", str(ncpu),
             ])
@@ -604,9 +617,14 @@ def _stage_blocks_for_plan(tools: set[str]) -> str:
                 "-reference", norm_label, "-tumor", tum_label,
                 "-amber", str(amber_out), "-cobalt", str(cobalt_out),
                 "-gc_profile", str(gc_profile), "-ref_genome", str(ref_fa),
-                "-ref_genome_version", ref_ver_tag, "-ensembl_data_dir", str(ensembl_dir),
+                "-ref_genome_version", ref_ver, "-ensembl_data_dir", str(ensembl_dir),
+                "-no_charts",
                 "-output_dir", str(purple_out), "-threads", str(ncpu),
             ]
+            if driver_panel is not None:
+                purple_cmd.extend(["-driver_gene_panel", str(driver_panel)])
+            if somatic_hotspots is not None:
+                purple_cmd.extend(["-somatic_hotspots", str(somatic_hotspots)])
             if somatic_vcf_path is not None and somatic_vcf_path.is_file():
                 purple_cmd.extend(["-somatic_vcf", str(somatic_vcf_path)])
             if sv_vcf_path is not None and sv_vcf_path.is_file():
@@ -832,7 +850,29 @@ def _stage_blocks_for_plan(tools: set[str]) -> str:
             if gtf_path is None:
                 raise RuntimeError("Arriba requires --annotation-gtf matching reference_fasta.")
             fusions_tsv = arriba_out / "fusions.tsv"
-            run_cmd([arriba_bin, "-x", str(arriba_bam), "-a", str(ref_fa), "-g", str(gtf_path), "-o", str(fusions_tsv), "-O", str(arriba_out / "fusions.discarded.tsv")])
+            arriba_cmd = [arriba_bin, "-x", str(arriba_bam), "-a", str(ref_fa), "-g", str(gtf_path), "-o", str(fusions_tsv), "-O", str(arriba_out / "fusions.discarded.tsv")]
+            arriba_db_dir = Path(arriba_bin).resolve().parent / "database"
+            if arriba_db_dir.is_dir():
+                gb_low = genome_build.lower()
+                if is_human:
+                    build_tok = "GRCh37" if genome_build == "GRCh37" else "GRCh38"
+                elif "mm10" in gb_low or "grcm38" in gb_low:
+                    build_tok = "GRCm38"
+                elif "mm39" in gb_low or "grcm39" in gb_low:
+                    build_tok = "GRCm39"
+                else:
+                    build_tok = ""
+                if build_tok:
+                    bl = next((p for p in sorted(arriba_db_dir.glob(f"blacklist_*{build_tok}*")) if p.is_file()), None)
+                    kf = next((p for p in sorted(arriba_db_dir.glob(f"known_fusions_*{build_tok}*")) if p.is_file()), None)
+                    pd_gff = next((p for p in sorted(arriba_db_dir.glob(f"protein_domains_*{build_tok}*")) if p.is_file()), None)
+                    if bl is not None:
+                        arriba_cmd.extend(["-b", str(bl)])
+                    if kf is not None:
+                        arriba_cmd.extend(["-k", str(kf), "-t", str(kf)])
+                    if pd_gff is not None:
+                        arriba_cmd.extend(["-p", str(pd_gff)])
+            run_cmd(arriba_cmd)
             manifest["stages"]["arriba"] = {"status": "ok", "elapsed_s": round(time.time() - st_t0, 1), "outputs": [str(fusions_tsv.relative_to(out_dir))]}
         except Exception as exc:
             record_stage_error("arriba", exc)

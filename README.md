@@ -29,9 +29,10 @@ It handles raw sequencing inputs across local and cloud storage (`local`, `s3://
 ```bash
 pip install -e .
 
-# List curated tools and presets
+# List curated tools, presets, and environment readiness (see docs/pipeline.md)
 openvax2 tools
 openvax2 presets
+openvax2 doctor --preset openvax --backend local
 
 # Extract & classify S3/GCS bucket paths from a clinical vendor PDF (e.g. BostonGene / Tempus)
 openvax2 intake clinical_delivery.pdf
