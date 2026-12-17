@@ -29,6 +29,7 @@ from .registry import (
 )
 
 HUMAN_SPECIES_TOKENS = frozenset({"human", "homo_sapiens", "homo sapiens", "hsapiens", "9606"})
+_SV_CALLER_TOOLS = frozenset({"manta", "delly", "severus", "savana", "nanomonsv", "sniffles2"})
 
 
 @dataclass(frozen=True)
@@ -312,7 +313,8 @@ def build_plan(
                 or (tool_name == "arriba" and (not has_rna or "fusions" not in missing_set))
                 or (tool_name == "star-fusion" and "fusions" not in missing_set)
                 or (tool_name in ("mutect2", "strelka2") and "vcf" not in missing_set)
-                or (tool_name in ("manta", "delly", "sniffles2") and "sv_vcf" not in missing_set)
+                or (tool_name == "savana" and "sv_vcf" not in missing_set and "clonality_input" not in missing_set)
+                or (tool_name in (_SV_CALLER_TOOLS - {"savana"}) and "sv_vcf" not in missing_set)
                 or (tool_name == "bcftools-germline" and "germline_vcf" not in missing_set)
                 or (
                     tool_name in ("lilac", "t1k-dna", "mhc-baf", "t1k-rna")
@@ -364,7 +366,7 @@ def build_plan(
         if spec.species_support == "human" and not inputs.is_human:
             raise ValueError(
                 f"Tool {spec.name!r} only supports human (HLA), not species={inputs.species!r}. "
-                f"Use cross-species tools (minibwa, minimap2, mutect2, manta, sniffles2, star, arriba, t1k-dna, t1k-rna, piscem, oarfish, kallisto, salmon)."
+                f"Use cross-species tools (minibwa, minimap2, mutect2, manta, severus, savana, nanomonsv, sniffles2, star, arriba, t1k-dna, t1k-rna, piscem, oarfish, kallisto, salmon)."
             )
         used = tool_inputs_satisfied(spec, available_slots)
         if used is None:
@@ -396,7 +398,7 @@ def build_plan(
         raise ValueError(f"Non-human species {inputs.species!r} requires --transcriptome-fasta for RNA quantification.")
     if not inputs.is_human and inputs.reference_fasta is None and (
         inputs.has_cram_input()
-        or bool(stage_set & {"minibwa", "bwa-mem2", "minimap2", "mutect2", "strelka2", "bcftools-germline", "manta", "delly", "sniffles2", "sequenza", "star"})
+        or bool(stage_set & ({"minibwa", "bwa-mem2", "minimap2", "mutect2", "strelka2", "bcftools-germline", "sequenza", "star"} | _SV_CALLER_TOOLS))
     ):
         raise ValueError(f"Non-human species {inputs.species!r} requires --reference-fasta for CRAM/alignment/calling.")
     if not inputs.is_human and inputs.annotation_gtf is None and "arriba" in stage_set:
@@ -408,6 +410,8 @@ def build_plan(
 
     if inputs.is_human and inputs.annotation_gtf is None and (stage_set & {"arriba", "star"}):
         notes.append("No --annotation-gtf supplied: will auto-download matching human GENCODE/Ensembl GTF for STAR/Arriba.")
+    if "arriba" in stage_set and (bool(stage_set & _SV_CALLER_TOOLS) or bool(inputs.existing_sv_vcf)):
+        notes.append("DNA somatic SV VCF will be passed into Arriba (-d) to rescue DNA-supported fusions and filter chimeric artifacts.")
     if inputs.has_cram_input():
         notes.append("CRAM input detected: samtools slicing/conversion will pass -T <reference_fasta> automatically.")
     if "purple" in stage_set and "lilac" in stage_set:

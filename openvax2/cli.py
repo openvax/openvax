@@ -41,8 +41,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="openvax2",
         description=(
-            "Modern OpenVax end-to-end input pipeline (minibwa, Mutect2, Manta/Sniffles2 SVs, "
-            "matched germline, STAR chimeric RNA, Arriba fusions, LILAC + MHC-BAF, T1K, "
+            "Modern OpenVax end-to-end input pipeline (minibwa, Mutect2, Manta/DELLY/Severus/SAVANA/nanomonsv SVs, "
+            "matched germline, STAR chimeric RNA, Arriba fusions with DNA SV -d wiring, LILAC + MHC-BAF, T1K, "
             "piscem/oarfish Rust RNA quant) with local & cloud I/O and runplz execution."
         ),
     )
@@ -85,7 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--sample", default=None, help="Sample identifier.")
     p_run.add_argument("--species", default="human", help="Host species (default: %(default)s).")
     p_run.add_argument("--genome-build", default="GRCh38", help="Reference build: GRCh37 or GRCh38 (default: %(default)s).")
-    p_run.add_argument("--long-reads", action="store_true", help="Use long-read aligner/SV/RNA quant (minimap2 + sniffles2 + oarfish).")
+    p_run.add_argument("--long-reads", action="store_true", help="Use long-read aligner/SV/RNA quant (minimap2 + severus + oarfish).")
     p_run.add_argument("--tumor-purity", type=float, default=None, help="Tumor purity in [0, 1].")
     p_run.add_argument("--tumor-dna-fastq-1", default=None)
     p_run.add_argument("--tumor-dna-fastq-2", default=None)

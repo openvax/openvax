@@ -407,7 +407,7 @@ def classify_clinical_uris(
                 note = "SRA run assigned to rna_sra_url by default; override if DNA WGS SRA"
 
         elif fmt == "vcf":
-            if any(tok in low for tok in ("somaticsv", "manta", "delly", "sniffles", "sv.", "_sv", "-sv")):
+            if any(tok in low for tok in ("somaticsv", "manta", "delly", "severus", "savana", "nanomonsv", "sniffles", "sv.", "_sv", "-sv")):
                 role = "existing_sv_vcf"
                 confidence = "high"
             elif is_normal or "germline" in low:
