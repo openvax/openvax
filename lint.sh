@@ -7,15 +7,15 @@ if [[ -x ".venv/bin/python" ]]; then
 fi
 
 if command -v ruff >/dev/null 2>&1; then
-  ruff check openvax2 tests
+  ruff check openvax tests
 elif "$PYTHON" -m ruff --version >/dev/null 2>&1; then
-  "$PYTHON" -m ruff check openvax2 tests
+  "$PYTHON" -m ruff check openvax tests
 fi
 echo "Passes ruff check"
 
-TY_ARGS=(check --error-on-warning openvax2)
+TY_ARGS=(check --error-on-warning openvax)
 if [[ -x ".venv/bin/python" ]]; then
-  TY_ARGS=(check --python .venv/bin/python --error-on-warning openvax2)
+  TY_ARGS=(check --python .venv/bin/python --error-on-warning openvax)
 fi
 
 if command -v ty >/dev/null 2>&1; then

@@ -21,6 +21,6 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install -e ".[dev]"
-      - run: ruff check openvax2 tests
-      - run: ty check --error-on-warning openvax2
+      - run: ruff check openvax tests
+      - run: ty check --error-on-warning openvax
       - run: pytest -v tests/
