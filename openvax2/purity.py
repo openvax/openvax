@@ -118,7 +118,7 @@ def _opt_float(value: Any, *, field_name: str) -> float | None:
     if value is None or value == "":
         return None
     if isinstance(value, bool):
-        raise ValueError(f"{field_name} must be a number, not bool")
+        raise TypeError(f"{field_name} must be a number, not bool")
     try:
         num = float(value)
     except (TypeError, ValueError) as exc:
@@ -189,7 +189,7 @@ class SpecimenIdentity:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> SpecimenIdentity:
         if not isinstance(data, Mapping):
-            raise ValueError("specimen must be a mapping")
+            raise TypeError("specimen must be a mapping")
         return cls(
             specimen_id=str(data.get("specimen_id") or ""),
             aliquot_id=_opt_str(data.get("aliquot_id")),
@@ -271,7 +271,7 @@ class PurityUncertainty:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> PurityUncertainty:
         if not isinstance(data, Mapping):
-            raise ValueError("uncertainty must be a mapping")
+            raise TypeError("uncertainty must be a mapping")
         return cls(
             status=str(data.get("status") or ""),
             lower=_opt_float(data.get("lower"), field_name="uncertainty.lower"),
@@ -318,10 +318,10 @@ class PurityMethod:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> PurityMethod:
         if not isinstance(data, Mapping):
-            raise ValueError("method must be a mapping")
+            raise TypeError("method must be a mapping")
         raw_comp = data.get("components")
         if raw_comp is not None and not isinstance(raw_comp, Mapping):
-            raise ValueError("method.components must be a mapping")
+            raise TypeError("method.components must be a mapping")
         return cls(
             name=str(data.get("name") or ""),
             version=_opt_str(data.get("version")),
@@ -359,7 +359,7 @@ class PurityQC:
         if data is None:
             return cls()
         if not isinstance(data, Mapping):
-            raise ValueError("qc must be a mapping")
+            raise TypeError("qc must be a mapping")
         return cls(
             status=str(data.get("status") or "unknown"),
             flags=_str_tuple(data.get("flags")),
@@ -401,7 +401,7 @@ class SourceReceipt:
         if data is None:
             return None
         if not isinstance(data, Mapping):
-            raise ValueError("source must be a mapping")
+            raise TypeError("source must be a mapping")
         return cls(
             uri=str(data.get("uri") or ""),
             format=str(data.get("format") or ""),
@@ -511,7 +511,7 @@ class PurityEstimate:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> PurityEstimate:
         if not isinstance(data, Mapping):
-            raise ValueError("estimate must be a mapping")
+            raise TypeError("estimate must be a mapping")
         return cls(
             estimate_id=str(data.get("estimate_id") or ""),
             specimen=SpecimenIdentity.from_dict(data.get("specimen") or {}),
@@ -548,7 +548,7 @@ class PurityConflict:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> PurityConflict:
         if not isinstance(data, Mapping):
-            raise ValueError("conflict must be a mapping")
+            raise TypeError("conflict must be a mapping")
         return cls(
             kind=str(data.get("kind") or "").strip(),
             estimate_ids=_str_tuple(data.get("estimate_ids")),
@@ -701,13 +701,13 @@ class PurityEvidenceRecord:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> PurityEvidenceRecord:
         if not isinstance(data, Mapping):
-            raise ValueError("PurityEvidenceRecord payload must be a JSON object")
+            raise TypeError("PurityEvidenceRecord payload must be a JSON object")
         raw_estimates = data.get("estimates")
         if not isinstance(raw_estimates, list):
-            raise ValueError("PurityEvidenceRecord 'estimates' must be a list")
+            raise TypeError("PurityEvidenceRecord 'estimates' must be a list")
         raw_conflicts = data.get("conflicts") or []
         if not isinstance(raw_conflicts, list):
-            raise ValueError("PurityEvidenceRecord 'conflicts' must be a list")
+            raise TypeError("PurityEvidenceRecord 'conflicts' must be a list")
         return cls(
             schema=str(data.get("schema") or ""),
             schema_version=int(data.get("schema_version") or 0),
@@ -961,15 +961,12 @@ def _matches_target(
     target_timepoint: str | None,
     target_region: str | None,
 ) -> bool:
-    if target_aliquot_id is not None and est.specimen.aliquot_id != target_aliquot_id:
-        return False
-    if target_fraction is not None and est.specimen.fraction != target_fraction:
-        return False
-    if target_timepoint is not None and est.specimen.collection_timepoint != target_timepoint:
-        return False
-    if target_region is not None and est.specimen.anatomic_region != target_region:
-        return False
-    return True
+    return (
+        (target_aliquot_id is None or est.specimen.aliquot_id == target_aliquot_id)
+        and (target_fraction is None or est.specimen.fraction == target_fraction)
+        and (target_timepoint is None or est.specimen.collection_timepoint == target_timepoint)
+        and (target_region is None or est.specimen.anatomic_region == target_region)
+    )
 
 
 def _method_rank(est: PurityEstimate, precedence: Sequence[str]) -> tuple[int, int, str]:
@@ -1111,8 +1108,7 @@ def select_purity_for_dna_ccf(
                 warnings=tuple(warnings_list),
             )
 
-        ranked = sorted(dna_matched, key=lambda e: _method_rank(e, preferred_dna_methods))
-        chosen = ranked[0]
+        chosen = min(dna_matched, key=lambda e: _method_rank(e, preferred_dna_methods))
         assert chosen.point_estimate is not None
         interval = (
             (chosen.uncertainty.lower, chosen.uncertainty.upper)
@@ -1201,7 +1197,7 @@ def select_purity_for_dna_ccf(
                 conflicts=tuple(detected_conflicts),
                 warnings=tuple(warnings_list),
             )
-        chosen = sorted(dna_usable, key=lambda e: _method_rank(e, preferred_dna_methods))[0]
+        chosen = min(dna_usable, key=lambda e: _method_rank(e, preferred_dna_methods))
         assert chosen.point_estimate is not None
         interval = (
             (chosen.uncertainty.lower, chosen.uncertainty.upper)
@@ -1318,7 +1314,7 @@ def select_purity_for_dna_ccf(
                 warnings=tuple(warnings_list),
             )
 
-        chosen = sorted(rna_pool, key=lambda e: _method_rank(e, ("trufflepig",)))[0]
+        chosen = min(rna_pool, key=lambda e: _method_rank(e, ("trufflepig",)))
         assert chosen.point_estimate is not None
         interval = (
             (chosen.uncertainty.lower, chosen.uncertainty.upper)

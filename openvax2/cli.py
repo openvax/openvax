@@ -237,7 +237,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         try:
             record = load_purity_evidence_record(args.record_path)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, TypeError) as exc:
             print(f"openvax2: error: {exc}", file=sys.stderr)
             raise SystemExit(2) from exc
 

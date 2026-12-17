@@ -467,7 +467,7 @@ def assemble_vaxrank_inputs(
             purity_evidence_path = str(json_records[0])
             try:
                 purity_record = load_purity_evidence_record(json_records[0])
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, TypeError) as exc:
                 warnings_list.append(f"Could not parse purity evidence record {json_records[0].name}: {exc}")
         elif purple_tsvs:
             try:
