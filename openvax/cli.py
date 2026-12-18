@@ -30,6 +30,7 @@ from .guide import (
 )
 from .router import (
     OPENVAX_PATHS,
+    PATH_MULTIMODAL,
     VALID_BACKENDS,
     OpenVaxRequest,
     execute_route,
@@ -75,6 +76,8 @@ def _add_pipeline_input_flags(p: argparse.ArgumentParser) -> None:
     g_ngs.add_argument("--manifest", default=None, help="Multi-modality PatientManifest JSON/YAML (Path 4).")
     g_ngs.add_argument("--run-name", help="Short description for a new Magnetar run under --output.")
     g_ngs.add_argument("--profile", help="Magnetar site profile for a manifest workflow.")
+    g_ngs.add_argument("--allow-realign", action="store_true", help="Permit realignment explicitly marked in a manifest.")
+    g_ngs.add_argument("--worker-lifetime-seconds", type=int, help="Require runplz to bound each submitted VM lifetime.")
     g_ngs.add_argument("--submit-workflow", action="store_true",
                        help="Submit the compiled manifest driver through runplz. May start paid workers.")
     g_ngs.add_argument("--intake", nargs="+", default=None, metavar="SRC", help="Vendor PDF (BostonGene/Tempus), manifest, dir, or cloud URIs.")
@@ -154,6 +157,8 @@ def _request_from_args(args: argparse.Namespace) -> OpenVaxRequest:
         run_name=args.run_name,
         profile=args.profile,
         submit_workflow=args.submit_workflow,
+        allow_realign=args.allow_realign,
+        worker_lifetime_seconds=args.worker_lifetime_seconds,
         ngs_preset=args.ngs_preset,
         ngs_tools=args.ngs_tools,
         reconcile_vcfs=bool(args.reconcile_vcfs),
@@ -286,17 +291,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"{st.red('openvax: error:', bold=True)} {exc}", file=sys.stderr)
             return 2
 
-        if args.output_json:
+        preview = args.command in ("explain", "plan") or getattr(args, "dry_run", False)
+        workflow_json = args.output_json and not preview and decision.path_id == PATH_MULTIMODAL
+        if args.output_json and not workflow_json:
             print(json.dumps(decision.to_dict(), indent=2))
-        else:
+        elif not args.output_json:
             print(render_route_plan(decision, color=use_color))
 
-        if args.command in ("explain", "plan") or getattr(args, "dry_run", False):
+        if preview:
             return 0
 
         try:
-            return execute_route(decision, dry_run=False)
-        except (ValueError, FileNotFoundError, RuntimeError) as exc:
+            return execute_route(decision, dry_run=False, workflow_json=workflow_json)
+        except (ValueError, OSError, RuntimeError) as exc:
             print(f"{st.red('openvax: error:', bold=True)} {exc}", file=sys.stderr)
             return 2
 

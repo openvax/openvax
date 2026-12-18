@@ -17,7 +17,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -179,6 +178,7 @@ def test_route_path_4_multimodal_manifest():
         OpenVaxRequest(
             sample="PT_7MOD",
             manifest="patient.manifest.json",
+            submit_workflow=True,
             backend="modal",
             use_gpu=True,
             hifiasm_minisv=True,
@@ -187,12 +187,12 @@ def test_route_path_4_multimodal_manifest():
         )
     )
     assert dec.path_id == PATH_MULTIMODAL
-    assert len(dec.commands) == 2
+    assert len(dec.commands) == 1
     assert dec.commands[0][:3] == ("magnetar", "workflow", "build")
     assert "--hifiasm-minisv" in dec.commands[0]
-    assert dec.commands[1][:2] == ("magnetar", "finalize")
-    assert "--manifest" in dec.commands[1]
-    assert "--run-vaxrank" in dec.commands[1]
+    assert "--submit" in dec.commands[0]
+    assert "--manifest" in dec.commands[0]
+    assert "--run-vaxrank" in dec.commands[0]
 
 
 def test_named_route_dry_run_and_backend(tmp_path, capsys):
@@ -213,54 +213,54 @@ def test_named_route_dry_run_and_backend(tmp_path, capsys):
         assert cmd[cmd.index("--run-name") + 1] == "demo"
 
 
-@pytest.mark.parametrize("state", ["completed", "planned", "failed", "simulated", "mismatched", "escaped", "old",
-                                   "submit", "submission-failed", "incomplete"])
-def test_named_handoff(tmp_path, monkeypatch, capsys, state):
+@pytest.mark.parametrize("submit", [True, False])
+def test_one_manifest_command_for_plan_or_explicit_submission(tmp_path, monkeypatch, submit):
     calls = []
-    root = tmp_path / "experiment root"
-    name = "2026-12-18-16h16m46s-demo-PT1-aabbcc0011"
-    destination = (tmp_path if state == "escaped" else root) / name
-    destination.mkdir(parents=True)
-    plan = destination / "workflow_spec.json"
-    driver = destination / "workflow.py"
-    plan.touch()
-    driver.touch()
     monkeypatch.setattr("shutil.which", lambda exe: exe)
-    submit = state in ("submit", "submission-failed", "incomplete")
 
     def call(cmd, **kwargs):
         calls.append(cmd)
-        if cmd[0] == "runplz":
-            assert cmd == ["runplz", "local", str(driver), "--outputs-dir", str(destination / "jobs")]
-            return subprocess.CompletedProcess(cmd, 1 if state == "submission-failed" else 0)
-        if cmd[1] == "workflow":
-            if state == "old":
-                return subprocess.CompletedProcess(cmd, 2, "")
-            data = {"run_id": name, "workflow_spec_path": str(plan), "runplz_script_path": str(driver),
-                    "workflow": {"output_uri": str(destination), "runtime": {"backend": "local"},
-                                 "metadata": {"run_id": name}}}
-        elif cmd[1] == "status":
-            assert Path(cmd[2]) == destination
-            current = state
-            if submit:
-                current = "completed" if state == "submit" and any(c[0] == "runplz" for c in calls) else "planned"
-            data = {"state": current, "run_id": "wrong" if state == "mismatched" else name}
-        else:
-            assert cmd[1] == "finalize" and Path(cmd[2]) == destination
-            data = {}
-        return subprocess.CompletedProcess(cmd, 0, json.dumps(data))
+        return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(subprocess, "run", call)
-    flags = ["--submit-workflow"] if submit else []
-    rc = cli_main(["run", "--manifest", "case.yaml", "--run-name", "demo", "-o", str(root), *flags])
-    completed = state in ("completed", "submit")
-    assert rc == (0 if completed else 2)
-    assert any(c[1] == "finalize" for c in calls) == completed
-    assert sum(c[0] == "runplz" for c in calls) == int(submit)
-    if state == "old":
-        assert "--run-name" in capsys.readouterr().err and len(calls) == 1
-    if state == "escaped":
-        assert len(calls) == 1
+    flags = ["--submit-workflow", "--worker-lifetime-seconds", "3600"] if submit else []
+    root = tmp_path / "new run"
+    assert cli_main(["run", "--manifest", "case.yaml", "--run-name", "demo 1", "-o", str(root),
+                     "--profile", "site one.yaml", "--allow-realign", "--json", *flags]) == 0
+    assert len(calls) == 1
+    cmd = calls[0]
+    assert cmd[:3] == ["magnetar", "workflow", "build"]
+    assert cmd[cmd.index("--output")+1] == str(root)
+    assert "--backend" not in cmd
+    assert "--json" in cmd and "--allow-realign" in cmd
+    assert ("--submit" in cmd) == submit
+    assert ("--run-vaxrank" in cmd) == submit
+    assert ("3600" in cmd) == submit
+    assert not root.exists()
+
+
+def test_old_magnetar_never_retries_without_flags(monkeypatch, capsys):
+    calls = []
+
+    def call(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 2)
+
+    monkeypatch.setattr("shutil.which", lambda exe: exe)
+    monkeypatch.setattr(subprocess, "run", call)
+    assert cli_main(["run", "--manifest", "case.yaml", "--run-name", "demo", "--submit-workflow"]) == 2
+    assert len(calls) == 1 and "--submit" in capsys.readouterr().err
+
+
+def test_manifest_guards_and_private_previews():
+    with pytest.raises(ValueError):
+        OpenVaxRequest(submit_workflow=True)
+    with pytest.raises(ValueError):
+        OpenVaxRequest(manifest="a", worker_lifetime_seconds=5)
+    plan = route_request(OpenVaxRequest(intake=("fake.pdf",), pdf_password="do-not-display"))
+    assert "do-not-display" in plan.commands[0]
+    assert "do-not-display" not in json.dumps(plan.to_dict())
+    assert "do-not-display" not in render_route_plan(plan)
 
 
 def test_workflow_views(monkeypatch, capsys):

@@ -230,7 +230,7 @@ def render_route_plan(decision: RouteDecision, *, color: bool = True) -> str:
 
     out.append("")
     out.append(st.rule("Exact Command(s)", tone="blue"))
-    for cmd in decision.commands:
+    for cmd in decision.preview_commands:
         out.append(f"  {st.dim('$')} {st.cyan(shlex.join(cmd))}")
     out.append("")
     return "\n".join(out)

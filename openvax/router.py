@@ -21,11 +21,8 @@ Decides cleanly between:
 
 from __future__ import annotations
 
-import json
-import shlex
 import shutil
 import subprocess
-import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -98,7 +95,7 @@ OPENVAX_PATHS: tuple[PathDescription, ...] = (
         badge="MULTI-CONTAINER RUNPLZ",
         tone="yellow",
         starts_with="PatientManifest JSON combining Illumina WES/WGS + ONT/PacBio WGS + bulk & single-cell RNA",
-        runs="magnetar workflow build (per-stage containers on runplz) -> magnetar consensus -> vaxrank",
+        runs="Magnetar builds a plan. Add --submit-workflow to execute it and run Vaxrank.",
         skips="Single-container bottlenecks — right-sizes GPU, CPU, and high-RAM steps automatically",
         typical_time="Parallel waves on Slurm HPC (Apptainer/Singularity), GCP, Modal, Brev, or AWS",
         example_cmd="openvax run --manifest patient.manifest.json --backend slurm --gpu -o ./patient1_out",
@@ -165,6 +162,8 @@ class OpenVaxRequest:
     run_name: str | None = None
     profile: str | None = None
     submit_workflow: bool = False
+    allow_realign: bool = False
+    worker_lifetime_seconds: int | None = None
 
     def __post_init__(self) -> None:
         b = str(self.backend or "local").strip().lower()
@@ -172,6 +171,12 @@ class OpenVaxRequest:
             raise ValueError(f"Unknown backend {self.backend!r}; choose from: {', '.join(VALID_BACKENDS)}")
         if self.backend is not None or not self.profile:
             object.__setattr__(self, "backend", b)
+        if (self.profile or self.submit_workflow or self.allow_realign) and (not self.manifest or self.skip_ngs):
+            raise ValueError("Workflow submission, site profiles and realignment require a manifest route.")
+        if self.worker_lifetime_seconds is not None and (
+            not self.submit_workflow or type(self.worker_lifetime_seconds) is not int or self.worker_lifetime_seconds < 1
+        ):
+            raise ValueError("--worker-lifetime-seconds requires a positive integer and --submit-workflow.")
         if self.run_name is not None and not self.run_name.strip():
             raise ValueError("--run-name requires a description.")
         if self.tumor_purity is not None and not (0.0 <= float(self.tumor_purity) <= 1.0):
@@ -229,6 +234,13 @@ class RouteDecision:
     output_dir: str = "./openvax_out"
 
     @property
+    def preview_commands(self) -> tuple[tuple[str, ...], ...]:
+        return tuple(
+            tuple("<redacted>" if idx and cmd[idx - 1] == "--pdf-password" else arg for idx, arg in enumerate(cmd))
+            for cmd in self.commands
+        )
+
+    @property
     def path_info(self) -> PathDescription:
         return PATHS_BY_ID[self.path_id]
 
@@ -242,7 +254,7 @@ class RouteDecision:
             "runs_vaxrank": self.runs_vaxrank,
             "output_dir": self.output_dir,
             "steps": [s.to_dict() for s in self.steps],
-            "commands": [list(cmd) for cmd in self.commands],
+            "commands": [list(cmd) for cmd in self.preview_commands],
             "warnings": list(self.warnings),
             "missing_for_direct": list(self.missing_for_direct),
         }
@@ -385,8 +397,16 @@ def _build_magnetar_workflow_argv(req: OpenVaxRequest, *, magnetar_bin: str = "m
         argv.extend(["--profile", req.profile])
     if req.run_name:
         argv.extend(["--run-name", req.run_name])
-    if req.run_name or req.profile or req.submit_workflow:
-        argv.append("--json")
+    if req.submit_workflow:
+        argv.extend(["--submit", "--run-vaxrank"])
+        if req.sample != "patient":
+            argv.extend(["--sample", req.sample])
+        if not req.reconcile_vcfs:
+            argv.append("--no-reconcile")
+        if req.worker_lifetime_seconds:
+            argv.extend(["--worker-lifetime-seconds", str(req.worker_lifetime_seconds)])
+    if req.allow_realign:
+        argv.append("--allow-realign")
     if req.use_gpu:
         argv.append("--gpu")
     if req.gpu_type:
@@ -455,39 +475,25 @@ def route_request(
             output_dir=req.output_dir,
         )
 
-    if (req.profile or req.submit_workflow) and not req.manifest:
-        raise ValueError("--profile and --submit-workflow require --manifest.")
-
     # Path 4: Multi-modality PatientManifest -> magnetar workflow (runplz) -> unified finalize (consensus/sleuth/benchmark/vaxrank)
     if req.manifest:
         if "://" in req.output_dir:
             raise ValueError("Workflow plans require a local --output directory. Configure remote storage in the profile.")
         wf_cmd = _build_magnetar_workflow_argv(req, magnetar_bin=magnetar_bin)
-        fin_cmd = [
-            magnetar_bin,
-            "finalize",
-            "<Magnetar run directory>" if req.run_name else req.output_dir,
-            "--manifest",
-            req.manifest,
-            "--sample",
-            req.sample,
-            "--run-vaxrank",
-        ]
-        if not req.reconcile_vcfs:
-            fin_cmd.append("--no-reconcile")
-        driver = ()
         if req.submit_workflow:
-            driver = (("runplz", req.backend or "<profile backend>", "<Magnetar driver>",
-                       "--outputs-dir", "<Magnetar run directory>/jobs"),)
             warnings.append("Submitting the driver can provision paid workers. Verify shared storage before submission.")
-        elif req.run_name or req.profile:
-            warnings.append("Building a plan launches no workers. Finalization requires completed workflow results.")
         steps = (
             StepPreview(
                 name="Compile multi-modality DAG (magnetar workflow)",
                 engine="magnetar",
                 status="run",
                 detail=f"Compile multi-modality manifest into multi-container runplz script (backend={req.backend or 'site profile'}).",
+            ),
+            StepPreview(
+                name="Submit the generated workflow",
+                engine="runplz",
+                status="run",
+                detail="Use the backend and directory returned by Magnetar and wait for completion.",
             ),
             StepPreview(
                 name="Unified consensus, sleuth QC & assembly (magnetar finalize)",
@@ -504,11 +510,12 @@ def route_request(
         )
         return RouteDecision(
             path_id=PATH_MULTIMODAL,
-            reason=f"Multi-modality manifest ({req.manifest}) detected — compiling multi-container runplz workflow and unified finalize via magnetar.",
+            reason=("Build, submit and finalize the manifest workflow." if req.submit_workflow else
+                    "Build a local plan. Add --submit-workflow to start workers and finalize results."),
             runs_magnetar=True,
-            runs_vaxrank=True,
-            steps=steps,
-            commands=(wf_cmd, *driver, tuple(fin_cmd)),
+            runs_vaxrank=req.submit_workflow,
+            steps=steps if req.submit_workflow else steps[:1],
+            commands=(wf_cmd,),
             warnings=tuple(warnings),
             output_dir=req.output_dir,
         )
@@ -583,47 +590,11 @@ def route_request(
     )
 
 
-def _workflow_handoff(payload: str, root: str, *, named: bool) -> tuple[Path, Path, str, str | None]:
-    """Use the compiler response, never a directory listing or a guessed run ID."""
-    try:
-        result = json.loads(payload)
-        spec = result["workflow"]
-        directory = Path(spec["output_uri"]).resolve()
-        script = Path(result["runplz_script_path"]).resolve()
-        plan = Path(result["workflow_spec_path"]).resolve()
-        backend = spec["runtime"]["backend"]
-        run_id = spec["metadata"].get("run_id")
-        expected = Path(root).expanduser().resolve()
-        if named:
-            if not run_id or run_id != directory.name or directory.parent != expected or result["run_id"] != run_id:
-                raise ValueError
-        elif directory != expected:
-            raise ValueError
-        if plan != directory / "workflow_spec.json" or script.parent != directory or script.suffix != ".py":
-            raise ValueError
-        if backend not in VALID_BACKENDS or not plan.is_file() or not script.is_file():
-            raise ValueError
-    except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
-        raise RuntimeError("Invalid workflow paths from Magnetar. Check support for workflow build --json.") from exc
-    return directory, script, backend, run_id
-
-
-def _workflow_state(exe: str, directory: Path, run_id: str | None) -> str:
-    result = subprocess.run([exe, "status", str(directory), "--json"], stdout=subprocess.PIPE,
-                            text=True, check=False)
-    try:
-        status = json.loads(result.stdout)
-        if result.returncode or status["run_id"] != run_id:
-            raise ValueError
-        return status["state"]
-    except (ValueError, KeyError, TypeError) as exc:
-        raise RuntimeError("Cannot verify workflow completion. Check support for magnetar status --json.") from exc
-
-
 def execute_route(
     decision: RouteDecision,
     *,
     dry_run: bool = False,
+    workflow_json: bool = False,
 ) -> int:
     """Execute the routed command(s), failing fast with actionable install hints if missing."""
     if decision.path_id == PATH_DIRECT and decision.missing_for_direct:
@@ -635,9 +606,8 @@ def execute_route(
     if dry_run:
         return 0
 
-    if "://" not in decision.output_dir:
+    if decision.path_id == PATH_DIRECT and "://" not in decision.output_dir:
         Path(decision.output_dir).expanduser().resolve().mkdir(parents=True, exist_ok=True)
-    handoff = None
     for cmd in decision.commands:
         exe = cmd[0]
         resolved = exe if Path(exe).is_file() else shutil.which(exe)
@@ -654,33 +624,13 @@ def execute_route(
                     "  Install it with: pip install vaxrank mhcflurry"
                 )
             raise FileNotFoundError(f"Required executable {exe!r} not found on PATH.")
-        if handoff is not None and exe == "runplz":
-            directory, script, backend, run_id = handoff
-            if cmd[1] not in (backend, "<profile backend>"):
-                raise RuntimeError("The compiled backend differs from the requested backend.")
-            if _workflow_state(decision.commands[0][0], directory, run_id) != "planned":
-                raise RuntimeError("Only a fresh plan can be submitted here. Check the existing run with openvax status.")
-            cmd = ("runplz", backend, str(script), "--outputs-dir", str(directory / "jobs"))
-        if handoff is not None and cmd[1] == "finalize":
-            directory, script, backend, run_id = handoff
-            cmd = (*cmd[:2], str(directory), *cmd[3:])
-            if _workflow_state(resolved, directory, run_id) != "completed":
-                if any(c[0] == "runplz" for c in decision.commands):
-                    raise RuntimeError("Driver returned without a completed workflow. Check openvax status before finalizing.")
-                launch = ("runplz", backend, str(script), "--outputs-dir", str(directory / "jobs"))
-                raise RuntimeError(
-                    "Workflow is incomplete. No workers were submitted or results finalized by OpenVax.\n"
-                    f"Review the plan and worker storage before submitting with {shlex.join(launch)}\n"
-                    f"After successful execution and output delivery, use {shlex.join(cmd)}"
-                )
-        building = decision.path_id == PATH_MULTIMODAL and cmd[1] == "workflow" and "--json" in cmd
-        proc = subprocess.run([resolved, *cmd[1:]], check=False, text=True, stdout=subprocess.PIPE if building else None)
+        if workflow_json and decision.path_id == PATH_MULTIMODAL:
+            cmd = (*cmd, "--json")
+        proc = subprocess.run([resolved, *cmd[1:]], check=False)
         if proc.returncode != 0:
-            if building or (decision.runs_magnetar and "--run-name" in cmd):
-                raise RuntimeError(f"Magnetar failed ({proc.returncode}). Check the inputs and installed support for "
-                                   "--run-name and --profile. No fallback was attempted.")
+            if proc.returncode == 2 and decision.runs_magnetar:
+                options = [x for x in cmd if x in ("--submit", "--run-name", "--profile", "--worker-lifetime-seconds")]
+                if options:
+                    raise RuntimeError("Check the inputs and installed Magnetar support for " + ", ".join(options) + ".")
             raise RuntimeError(f"{exe} failed with exit code {proc.returncode}.")
-        if building:
-            handoff = _workflow_handoff(proc.stdout, decision.output_dir, named="--run-name" in cmd)
-            print(f"Workflow directory: {handoff[0]}", file=sys.stderr)
     return 0

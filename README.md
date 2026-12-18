@@ -5,16 +5,14 @@
 [![Zero core dependencies](https://img.shields.io/badge/core%20deps-stdlib%20only-brightgreen)](https://github.com/openvax/openvax/blob/main/pyproject.toml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/openvax/openvax/blob/main/LICENSE)
 
-**Lightweight, friendly CLI front door** to the [OpenVax](https://github.com/openvax) neoantigen & tumor-specific antigen (TSA) prediction ecosystem.
+The optional `openvax` CLI combines [Magnetar](https://github.com/openvax/magnetar)
+for preparing sequencing data with [Vaxrank](https://github.com/openvax/vaxrank)
+for ranking vaccine candidates. You can use either tool on its own.
 
-```
-  magnetar (optional heavy NGS on runplz) ──▶ varcode + isovar + mhcflurry ──▶ vaxrank (ranked TSA peptides)
-  ▲ Skip completely if you already have VCFs + RNA BAM + HLA alleles!
-```
-
-`openvax` stays **zero-dependency** and tiny:
-- **Already have somatic VCF(s) + tumor RNA BAM + HLA alleles?** `openvax run` skips heavy NGS completely and launches **[`vaxrank`](https://github.com/openvax/vaxrank)** directly.
-- **Starting from raw DNA/RNA FASTQs, BAM/CRAM/uBAMs, vendor PDFs (BostonGene/Tempus), or a 7-modality YAML manifest?** `openvax run` delegates heavy NGS preparation cleanly to our sister repo **[`openvax/magnetar`](https://github.com/openvax/magnetar)** (running on [`runplz`](https://github.com/pirl-unc/runplz) across [Slurm](https://slurm.schedmd.com/) HPC with [Apptainer](https://apptainer.org/)/Singularity, [GCP](https://cloud.google.com/compute), [Modal](https://modal.com/), [NVIDIA Brev](https://brev.nvidia.com/), [AWS](https://aws.amazon.com/ec2/), [Google Colab](https://colab.research.google.com/), SSH, or locally), then hands assembled outputs straight to **`vaxrank`**.
+If you have variants, aligned RNA reads and HLA alleles, start with Vaxrank.
+If you have sequencing reads, start with Magnetar. Install the CLI if you
+want one command that chooses a route from your inputs. Its core uses only
+the Python standard library.
 
 ## Quick Start
 
@@ -45,8 +43,8 @@ openvax run \
 # 6. Path 3 — Raw sequencing or vendor PDF (delegates heavy NGS to magnetar on runplz -> vaxrank)
 openvax run --intake delivery.pdf --backend slurm --gpu -o gs://bucket/patient1
 
-# 7. Path 4 — 7-modality PatientManifest (multi-container magnetar workflow + consensus -> vaxrank)
-openvax run --manifest patient.yaml --backend slurm --gpu --reconcile-vcfs -o ./patient1_out
+# 7. Build a manifest plan. Add --submit-workflow to execute it and run Vaxrank.
+openvax run --manifest patient.yaml --backend slurm --gpu --run-name baseline -o ./plans
 
 # 8. Pass any heavy NGS command straight to magnetar
 openvax ngs preflight --manifest patient.yaml --resolve-out patient.resolved.yaml
@@ -57,7 +55,7 @@ openvax ngs consensus --somatic ILMN_WES=wes.vcf.gz --somatic PB_WGS=pb.vcf.gz -
 
 | Repository | Role |
 |---|---|
-| **[`openvax/openvax`](https://github.com/openvax/openvax)** (`openvax` CLI) | Ultra-lightweight front door, path guide, environment checker, and direct `vaxrank` / `magnetar` router |
+| **[`openvax/openvax`](https://github.com/openvax/openvax)** (`openvax` CLI) | Optional CLI combining Magnetar and Vaxrank |
 | **[`openvax/magnetar`](https://github.com/openvax/magnetar)** (`magnetar` CLI) | Heavyweight 7-modality cancer NGS pipeline running on [`runplz`](https://github.com/pirl-unc/runplz) — see the full **[Magnetar tool & paper reference](https://github.com/openvax/magnetar/blob/main/docs/tools.md)** (`Parabricks`, `bwa-mem2`, `minibwa`, `minimap2`, `DeepSomatic`, `ClairS`, `Mutect2`, `Severus`, `hifiasm`+`minisv`, `Manta`, `PURPLE`/`LILAC`, `T1K`, `STAR`+`Arriba`, `piscem`, `simpleaf`, `oarfish`, `pbfusion`, `longcallR`, `modkit`, `TRUST4`) |
 | **[`openvax/vaxrank`](https://github.com/openvax/vaxrank)** | Neoantigen & tumor-specific antigen vaccine peptide ranking |
 | **[`openvax/topiary`](https://github.com/openvax/topiary)** | Epitope prediction & unified target-ORF scoring |
