@@ -16,7 +16,7 @@
 
 `openvax` stays **zero-dependency** and tiny:
 - **Already have somatic VCF(s) + tumor RNA BAM + HLA alleles?** `openvax run` skips heavy NGS completely and launches **[`vaxrank`](https://github.com/openvax/vaxrank)** directly.
-- **Starting from raw DNA/RNA FASTQs, BAM/CRAM/uBAMs, vendor PDFs (BostonGene/Tempus), or a 7-modality YAML manifest?** `openvax run` delegates heavy NGS preparation cleanly to our sister repo **[`openvax/magnetar`](https://github.com/openvax/magnetar)** (running on [`runplz`](https://github.com/pirl-unc/runplz) across UNC Slurm HPC, GCP, Modal, Brev, Colab, or locally), then hands assembled outputs straight to **`vaxrank`**.
+- **Starting from raw DNA/RNA FASTQs, BAM/CRAM/uBAMs, vendor PDFs (BostonGene/Tempus), or a 7-modality YAML manifest?** `openvax run` delegates heavy NGS preparation cleanly to our sister repo **[`openvax/magnetar`](https://github.com/openvax/magnetar)** (running on [`runplz`](https://github.com/pirl-unc/runplz) across [Slurm](https://slurm.schedmd.com/) HPC with [Apptainer](https://apptainer.org/)/Singularity, [GCP](https://cloud.google.com/compute), [Modal](https://modal.com/), [NVIDIA Brev](https://brev.nvidia.com/), [AWS](https://aws.amazon.com/ec2/), [Google Colab](https://colab.research.google.com/), SSH, or locally), then hands assembled outputs straight to **`vaxrank`**.
 
 ## Quick Start
 
