@@ -4,6 +4,12 @@ The public GitHub Pages site explains the package ecosystem before migration.
 Source lives in `site/`; the `Package atlas` workflow validates PRs and publishes
 that directory from `main`. It does not build or upload Python distributions.
 
+The [cloud genomics guide](https://www.openvax.org/openvax/cloud-genomics/)
+reviews large-scale sequencing platforms and explains the proposed Magnetar
+storage layout. Edit the HTML and CSS in `site/cloud-genomics/`. Keep links
+next to the claims they support and distinguish reported results from
+recommendations. The guide uses static HTML and works without JavaScript.
+
 ## Content and design
 
 Audience: developers and researchers deciding which package handles a task and
@@ -51,7 +57,7 @@ from being mistaken for package requirements.
 - Keep package names, planned artifacts, and release rules consistent with the
   repository README and distribution design. Do not imply `openvax` or the
   Docker image has shipped before it has.
-- External links go to package repositories or repository design documents.
+- External links go to package repositories, design documents or primary sources.
   The static directory and narrative remain usable without JavaScript.
 
 ## Preview and validation

@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="An annotated reading guide for running genomics workflows across a cohort. Learn how other teams manage job capacity, reuse results, estimate costs and test releases.">
+  <meta name="theme-color" content="#183c56">
+  <title>Running genomics workflows at scale · OpenVax</title>
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../styles.css">
+  <link rel="stylesheet" href="guide.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header wrap">
+    <a class="wordmark" href="../" aria-label="OpenVax package atlas home"><svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><path d="M5 8h8l6 8-6 8H5l6-8z" fill="currentColor"/><path d="M20 8h7l-6 8 6 8h-7l-6-8z" fill="#147d76"/></svg>OpenVax <span>Cloud guide</span></a>
+    <nav aria-label="Main navigation">
+      <a href="../">Package atlas</a>
+      <a href="https://github.com/openvax/magnetar">Magnetar</a>
+      <a href="https://github.com/pirl-unc/runplz">runplz</a>
+    </nav>
+  </header>
+  <main id="main">
+    <div class="opening">
+      <div class="wrap">
+        <h1>Running genomics workflows at scale</h1>
+        <p>Suppose a change to the ranking step affects 300 samples. Which work can you reuse, what will the rerun cost, and how will you know what changed?</p>
+        <p>This reading guide connects published experience to design choices for Magnetar. The paths below illustrate a proposal.</p>
+      </div>
+    </div>
+    <div class="wrap reading">
+      <nav class="contents" aria-label="On this page">
+        <strong>On this page</strong>
+        <a href="#runs">Runs and stages</a>
+        <a href="#storage">Storage and reuse</a>
+        <a href="#lineage">Tracing a result</a>
+        <a href="#capacity">Scheduling a cohort</a>
+        <a href="#cost">Estimating cost</a>
+        <a href="#testing">Testing a change</a>
+        <a href="#pilot">A first cohort run</a>
+      </nav>
+      <article>
+        <section id="runs">
+          <h2>How do you identify a run?</h2>
+          <p>Give each execution a sortable name. One patient can appear in many experiments, and one run can support several comparisons. Keep those relationships in a searchable manifest so a new grouping never requires moving data.</p>
+          <figure class="identifier">
+            <figcaption>A run planned on December 18, 2026 at 16:16:46 UTC</figcaption>
+            <div class="parts" aria-hidden="true">
+              <span><code>2026-12-18</code>Date</span>
+              <span><code>16h16m46s</code>Time in UTC</span>
+              <span><code>baseline-v7</code>Description</span>
+              <span><code>COLO829</code>Patient or sample</span>
+              <span><code>66abcf0495</code>Random suffix</span>
+            </div>
+            <code class="full-id">2026-12-18-16h16m46s-baseline-v7-COLO829-66abcf0495</code>
+          </figure>
+          <p>The folder name is a convention. Store the creation time separately as <code>2026-12-18T16:16:46Z</code> using <a href="https://www.rfc-editor.org/rfc/rfc3339.html#section-5.6">RFC 3339</a>. Preserve the original de-identified sample ID in metadata. Several identifiers can reduce to the same label when punctuation becomes hyphens.</p>
+          <h3>What is a stage?</h3>
+          <p>A stage is one named step in the workflow. For example, <code>align-pacbio-hifi-wgs</code> describes the task and the input modality. The CPU and GPU plans can use different tools for that step. In the <a href="https://github.com/openvax/magnetar/blob/main/magnetar/workflow.py">Magnetar workflow compiler</a>, <code>StageSpec</code> records the stage ID, dependencies, inputs, outputs, command, image and resource requests.</p>
+          <p>Consider <code>snv-illumina-wes/chr17/attempt-2/</code>. The stage calls small variants for exome data. The shard limits this task to chromosome 17. The attempt identifies its second execution. A retry should preserve the first attempt’s diagnostics.</p>
+        </section>
+
+        <section id="storage">
+          <h2>Which files should survive a run?</h2>
+          <p>Keep final outputs and their provenance under the durable root. In scratch storage, <code>runs/</code> lets an operator inspect one run without walking the shared <code>cache/</code>. Both can use the same region as the workers.</p>
+          <figure class="tree">
+            <figcaption>Proposed paths under two storage roots</figcaption>
+            <pre><strong>outputs/</strong>
+└── &lt;run-id&gt;/
+    ├── manifest.json
+    └── outputs/
+
+<strong>scratch/</strong>
+├── runs/&lt;run-id&gt;/
+│   ├── work/&lt;stage&gt;/&lt;attempt&gt;/
+│   └── debug/&lt;stage&gt;/&lt;attempt&gt;/
+└── cache/&lt;stage&gt;/&lt;content-hash&gt;/</pre>
+          </figure>
+          <p>Insert a shard before the attempt only for split jobs. A checkpoint can be a work file with an extended lifetime. Keep the last recoverable copy until publication succeeds. Never delete shared cache entries as a side effect of cleaning a run.</p>
+
+          <h3>Separate temporary and durable storage</h3>
+          <p>The Australian Centre for Population Genomics makes its <a href="https://github.com/populationgenomics/production-pipelines">production pipeline configurations</a> public. One example resolves separate default, temporary, analysis and web buckets. Its <a href="https://github.com/populationgenomics/cpg-flow">Python workflow framework</a> shows how a common runner supplies site settings. The useful idea for Magnetar is that a site can define roots once for all its workflows. Two roots cover the use case here.</p>
+          <p><a href="https://docs.cloud.google.com/storage/docs/soft-delete">Google’s soft delete guide</a> explains why short-lived files can still cost money after deletion. Review recovery settings separately for reproducible scratch files. <a href="https://docs.cloud.google.com/storage/docs/lifecycle">GCS lifecycle rules</a> match literal prefixes. They cannot select <code>runs/*/debug/</code> by wildcard. If expiry needs to follow the last reader, track that event in the workflow. Use native age rules as a backstop for abandoned data.</p>
+
+          <h3>Make reuse an explicit decision</h3>
+          <p><a href="https://support.terra.bio/hc/en-us/articles/360039681632-Saving-storage-costs-by-deleting-intermediate-files">Terra’s cleanup guide</a> reports one project where unused intermediate files accounted for up to 85% of storage costs. Terra preserves intermediates for failed workflows so a retry can resume. Our takeaway is to keep restart points selectively and measure how often they save work.</p>
+          <p><a href="https://docs.aws.amazon.com/omics/latest/dev/how-run-cache.html">AWS HealthOmics call caching</a> accounts for object identity and container digests. <a href="https://docs.seqera.io/nextflow/cache-and-resume">Nextflow’s resume guide</a> explains why a matching record also needs surviving outputs. For shared reuse, verify input and reference versions, the resolved image, effective arguments, code and shard. Check both access and output integrity before accepting a hit. The run’s random suffix plays no role.</p>
+        </section>
+
+        <section id="lineage">
+          <h2>Can you trace a result back to its inputs?</h2>
+          <p><a href="https://www.tempus.com/tech-blog/The-Tempus-data-pipeline-architecting-the-future-of-precision-medicine/">Tempus’s data pipeline overview</a> explains how different sources become searchable records. The accompanying <a href="https://www.tempus.com/tech-blog/data-governance-context-based-access-control-at-scale/">data governance article</a> is more useful for designing a cache. Tempus describes versioned schemas and tracks which sources contributed to derived data so their usage restrictions carry forward.</p>
+          <p>For Magnetar, the smallest useful record would connect each result to its input versions, producing run, stage, workflow revision and tool versions. A cache hit should record the source run too. Keep sharing within an authorized scope even when two files have the same digest.</p>
+          <p>Tempus’s <a href="https://www.tempus.com/tech-blog/orchestrating-the-patient-journey-the-blueprint-for-clinical-data-harmonization/">account of clinical data processing</a> describes retrying transient errors and keeping in-flight work on its original configuration. That is a useful model for upgrades. It describes a clinical data system and does not establish how Tempus organizes sequencing buckets.</p>
+        </section>
+
+        <section id="capacity">
+          <h2>How many jobs should start at once?</h2>
+          <p><a href="https://varunnandu.github.io/">Tempus engineer Varun Nandu</a> describes roughly 13,000 production tasks a day using Nextflow and Google Cloud Batch, including work on priority routing and quota-aware scheduling. This is an engineer’s account. A task count alone tells us little about completed samples. Track queue time and completed cases alongside the number of tasks.</p>
+          <p>The <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC12060955/">Celeste preprint</a> reports reprocessing 32,419 whole genomes in 17 days for All of Us. Availability of specialized accelerators limited throughput. The team deployed across two regions, automated resubmissions and used separate sample tracking. For a smaller cohort, first measure the cost of waiting for hardware against the cost and time of moving data.</p>
+          <p><a href="https://docs.cloud.google.com/batch/docs/improve-obtainability-overview">Google Cloud Batch’s capacity guide</a> explains the tradeoffs in allowing more zones and machine types. The <a href="https://docs.aws.amazon.com/wellarchitected/latest/life-sciences-lens/lsperf01-bp01.html">AWS Life Sciences Lens</a> adds the importance of keeping compute near large inputs. Prefer compatible machines near the data, bound concurrent allocations and make any region change visible before dispatch.</p>
+          <p>The <a href="https://docs.aws.amazon.com/wellarchitected/latest/life-sciences-lens/lsrel06-bp01.html">AWS checkpointing guide</a> is especially useful for failure isolation. When one shard fails, preserve successful siblings and retry only the failed work. An error caused by invalid input needs diagnosis before a retry can help.</p>
+        </section>
+
+        <section id="cost">
+          <h2>What would another 300 runs cost?</h2>
+          <p>Start with a few representative inputs. Include a large case and a case with reusable outputs. Report a range for the cohort, plus any costs you could not price.</p>
+          <h3>Measure the allocation</h3>
+          <p>The <a href="https://docs.aws.amazon.com/omics/latest/dev/workflows-run-optimize.html">HealthOmics run optimization guide</a> shows how to reconstruct a task timeline and distinguish provisioning delays from execution. A gap before an accelerator starts can be a capacity problem or a dependency problem. Fixing either requires knowing when inputs became ready.</p>
+          <p>For example, two simultaneous 20-minute tasks on one machine priced at $6 per hour cost $2 in compute if the machine is billed for just those 20 minutes. Two separate machines at that rate cost $4. Count each allocation once and include its idle time. Price disks, retained bytes and transfers separately.</p>
+          <h3>Check the estimate against billing</h3>
+          <p><a href="https://support.terra.bio/hc/en-us/articles/7671288432667-Workflows-cost-estimating-notebook">Terra’s cost notebook</a> estimates costs from prior submission metadata and excludes egress. It is useful for finding expensive tasks. <a href="https://support.terra.bio/hc/en-us/articles/52376468517915-Understanding-the-full-cost-of-running-workflows-in-Terra">Terra’s full cost guide</a> explains costs that persist after compute ends. Use billed totals to calibrate future estimates, keeping missing transfer costs visible.</p>
+          <p><a href="https://support.terra.bio/hc/en-us/articles/31269696049307-Set-workflow-cost-thresholds-Released-5-7-25">Terra’s cost thresholds</a> can trigger termination when estimated spend reaches a limit. An estimate can lag actual spending. For a cohort, start by pausing new submissions when projected costs exceed the remaining budget and account for workers already running.</p>
+        </section>
+
+        <section id="testing">
+          <h2>How do you test a pipeline change?</h2>
+          <p><a href="https://www.genomicsengland.co.uk/blog/luke-bioinformatics-blog">Genomics England’s quality assurance report</a> describes version-controlled expected outputs, compact representative datasets and nightly tests. The team reports a reduction of over 60% in release testing time for its rare disease pipeline. That figure reflects its own workload.</p>
+          <p>A command snapshot can catch an option removed by a wrapper update. To catch a changed default behind the same command, also run a small fixture in the candidate image and compare the resulting files. Keep a few full-size tests for cases where resource use or interactions depend on scale.</p>
+          <p><a href="https://journals.plos.org/ploscompbiol/article?id=10.1371/journal.pcbi.1005994">Cole and Moore’s 2018 cloud workflow guide</a> remains useful for its advice on versioned infrastructure and small releases. A lightweight way to start is to save a resolved site profile with each run, removing secrets before it is written.</p>
+        </section>
+
+        <section id="pilot">
+          <h2>A first cohort run</h2>
+          <p>For the ranking change, try this sequence before committing the whole cohort.</p>
+          <ol>
+            <li>Freeze a sample list and record input versions, code and the settings that changed.</li>
+            <li>Run a small comparison. Verify that unchanged upstream results match, and inspect differences in ranking.</li>
+            <li>Compare a fresh run with one that reuses earlier outputs. Check cost per completed sample, peak storage and elapsed time.</li>
+            <li>Expand in batches. Pause if cost or quality moves outside the range established by the pilot. Keep failure evidence before releasing scratch space.</li>
+          </ol>
+          <p>In this design, OpenVax routes the request, Magnetar decides which scientific steps are required, and runplz manages execution and transport. Each layer can use the same run ID to connect its records.</p>
+        </section>
+      </article>
+    </div>
+  </main>
+  <footer class="site-footer wrap">
+    <span>OpenVax · Cloud genomics guide</span>
+    <div><a href="#main">Back to top</a><a href="https://github.com/openvax/openvax/tree/main/site/cloud-genomics">Page source</a></div>
+  </footer>
+</body>
+</html>

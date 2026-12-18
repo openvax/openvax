@@ -28,19 +28,24 @@ class Page(HTMLParser):
 
 def main():
     root = Path(__file__).resolve().parents[1] / "site"
-    page = Page()
-    page.feed((root / "index.html").read_text())
-    for target in page.links:
-        parsed = urlsplit(target)
-        if parsed.scheme or parsed.netloc:
-            continue
-        path = (root / unquote(parsed.path)).resolve() if parsed.path else root / "index.html"
-        if path.is_dir():
-            path /= "index.html"
-        if not path.is_relative_to(root) or not path.is_file():
-            raise ValueError(f"Missing or escaping local asset: {target}")
-        if parsed.fragment and path == root / "index.html" and parsed.fragment not in page.ids:
-            raise ValueError(f"Unknown fragment: {target}")
+    pages = {}
+    for source in root.rglob("*.html"):
+        page = Page()
+        page.feed(source.read_text(encoding="utf-8"))
+        pages[source] = page
+    for source, page in pages.items():
+        for target in page.links:
+            parsed = urlsplit(target)
+            if parsed.scheme or parsed.netloc:
+                continue
+            path = (source.parent / unquote(parsed.path)).resolve() if parsed.path else source
+            if path.is_dir():
+                path /= "index.html"
+            if not path.is_relative_to(root) or not path.is_file():
+                raise ValueError(f"{source}: missing or escaping local asset: {target}")
+            if parsed.fragment and path in pages and unquote(parsed.fragment) not in pages[path].ids:
+                raise ValueError(f"{source}: unknown fragment: {target}")
+    page = pages[root / "index.html"]
     data = json.loads((root / "packages.json").read_text())
     packages = data["packages"]
     names = [package["id"] for package in packages]
@@ -59,7 +64,8 @@ def main():
                 raise ValueError(f"Invalid dependency: {package['id']} -> {dependency}")
     if set(page.selections) - set(names):
         raise ValueError("Workflow links refer to unknown packages")
-    print(f"Atlas validated: {len(names)} packages, {len(page.links)} links/assets, all dependency targets present.")
+    links = sum(len(p.links) for p in pages.values())
+    print(f"Atlas validated: {len(pages)} pages, {len(names)} packages, {links} links/assets, all dependency targets present.")
 
 
 if __name__ == "__main__":

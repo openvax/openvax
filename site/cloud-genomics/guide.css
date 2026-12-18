@@ -1,0 +1,43 @@
+.wrap { max-width: 1120px; }
+.opening { background: var(--blue); padding-block: clamp(2rem, 5vw, 4rem); }
+h1 { max-width: 19ch; font-size: clamp(2.1rem, 4.6vw, 3.75rem); text-wrap: balance; }
+.opening p { margin-top: 1rem; font-size: 1.2rem; max-width: 64ch; }
+.opening p:last-child { font-size: 1rem; margin-top: .7rem; }
+.reading { display: grid; grid-template-columns: 13rem minmax(0, 1fr); gap: 6%; margin-block: 3.5rem 5rem; }
+.contents { display: grid; gap: .7rem; position: sticky; top: 2rem; align-self: start; }
+.contents strong { color: var(--ink); }
+.contents a { color: var(--text); text-decoration: none; }
+.contents a:hover { text-decoration: underline; }
+article { font-size: 1.1rem; line-height: 1.7; max-width: 72ch; }
+article a { color: #106b65; text-decoration-thickness: 1px; }
+article a:hover { text-decoration-thickness: 2px; }
+article p, li + li { margin-top: 1rem; }
+article li { padding-left: .5rem; }
+article li::marker { color: var(--teal); font-weight: bold; }
+article section + section { border-top: 1px solid var(--line); margin-top: 2.75rem; padding-top: 2.75rem; }
+h2 { font-size: clamp(1.6rem, 2.8vw, 2.2rem); text-wrap: balance; }
+h3 { font-size: 1.25rem; margin-top: 2rem; }
+code, pre { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .87em; color: var(--ink); overflow-wrap: anywhere; }
+figure { margin: 1.65rem 0; background: #f5f9fc; padding: 1.5rem; border-radius: 8px; }
+figcaption { color: var(--ink); font-size: .95rem; font-weight: 650; }
+.parts { display: flex; flex-wrap: wrap; gap: .9rem 1.3rem; margin-block: 1.1rem; }
+.parts span { font-size: .83rem; color: var(--muted); }
+.parts code { display: block; color: #106b65; padding-bottom: .25rem; border-bottom: 2px solid #82b9b7; margin-bottom: .25rem; font-size: .95rem; }
+.full-id { display: block; border-top: 1px solid var(--line); padding-top: 1rem; }
+.tree pre { white-space: pre-wrap; line-height: 1.5; margin-bottom: 0; }
+.tree strong { color: #106b65; }
+@media (max-width: 850px) {
+  .reading { display: block; margin-block: 2rem 3rem; }
+  .contents { position: static; margin-bottom: 2rem; font-size: .95rem; grid-template-columns: 1fr 1fr; gap: .55rem; }
+  .contents strong { grid-column: 1 / -1; }
+  article { font-size: 1.03rem; }
+  figure { padding: 1rem; }
+  .tree pre { font-size: clamp(.7rem, 3.2vw, .92rem); }
+}
+@media print {
+  .contents, .site-header nav, .site-footer { display: none; }
+  .reading { display: block; margin: 1rem auto; }
+  article { max-width: none; font-size: 11pt; }
+  figure, h2, h3 { break-inside: avoid; }
+  h2, h3 { break-after: avoid; }
+}

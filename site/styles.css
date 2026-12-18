@@ -175,7 +175,7 @@ strong { font-weight: 650; }
 @media (max-width: 850px) {
   .wrap { width: min(100% - 40px, 680px); }
   .site-header { flex-wrap: wrap; padding-block: 22px; gap: 17px; }
-  .site-header nav { width: 100%; justify-content: space-between; gap: 12px; font-size: .83rem; }
+  .site-header nav { width: 100%; flex-wrap: wrap; justify-content: space-between; gap: 12px; font-size: .83rem; }
   .hero { grid-template-columns: 1fr; padding-block: 30px 48px; gap: 38px; }
   h1 { font-size: clamp(2.7rem, 8vw, 3.8rem); max-width: 12em; }
   .intro { max-width: 53ch; }
