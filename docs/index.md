@@ -1,6 +1,7 @@
 # OpenVax CLI guide
 
 The optional OpenVax CLI combines Magnetar and Vaxrank. Both tools also work independently.
+See [the OpenVax software overview](https://www.openvax.org/#software) for the full stack.
 You can inspect any route with just Python 3.11 or later and the core package.
 
 ## Install and inspect
@@ -91,6 +92,3 @@ not validate every downstream option or version. Use `openvax ngs doctor`
 to inspect Magnetar's environment and see its
 [documentation](https://github.com/openvax/magnetar/blob/main/docs/index.md)
 for tool versions and workflow configuration.
-
-The [OpenVax2 pipeline guide](pipeline.md) describes the older combined CLI.
-Its preparation commands now live in Magnetar.
