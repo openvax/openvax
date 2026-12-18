@@ -8,36 +8,6 @@
 }
 .skip-link { position: absolute; left: 1rem; top: -12rem; z-index: 20; background: var(--paper); }
 .skip-link:focus { top: 1rem; padding: .75rem; }
-@media (min-width: 60rem) { #workflow .pipe { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
-#workflow .pkgs { margin-top: 2.75rem; }
-#cli pre { padding: 1rem; background: var(--panel); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.site-footer, .detail-links { display: flex; gap: 1rem; flex-wrap: wrap; justify-content: space-between; }
-#packages button, #packages input { font: inherit; color: var(--navy); border: 1px solid var(--faint); border-radius: 5px; background: var(--paper); padding: .5rem .75rem; }
-#packages button { cursor: pointer; }
-#packages :focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
-.atlas-tools label { display: grid; max-width: 27rem; gap: .5rem; font-size: .9rem; }
-#packages input { width: 100%; }
-.atlas-layout { display: grid; grid-template-columns: 1.3fr 1fr; align-items: start; gap: 2rem; }
-.package-map { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 1.5rem .85rem; }
-.package-group h3 { font-size: .95rem; margin: 0 0 .75rem; }
-.package-group > div { display: grid; gap: .5rem; }
-#packages .package-node { text-align: left; font-size: .88rem; overflow-wrap: anywhere; }
-.package-node span { display: block; font-size: .78rem; }
-#packages .is-dependency { border-color: var(--teal); }
-#packages .is-consumer { border-color: var(--mut); }
-#packages button:hover, #packages .is-selected { background: var(--panel); border-color: var(--teal); }
-#packages .is-selected { box-shadow: inset 3px 0 var(--mut); }
-.relation-tag, .detail-category { color: var(--teal); font-weight: 600; }
-.package-detail { background: var(--panel); border-radius: 6px; padding: 1.35rem; font-size: .92rem; min-width: 0; overflow-wrap: anywhere; position: sticky; top: 5rem; }
-.package-detail h3 { margin: 0 0 1rem; font-size: 1.5rem; }
-.package-detail dt { font-weight: 600; }
-.package-detail dd { margin: 0 0 .8rem; }
-.package-detail h4 { margin: 1.25rem 0 .5rem; }
-.related-packages { display: flex; gap: .5rem; flex-wrap: wrap; font-size: .8rem; }
-.detail-links { margin-top: 1.5rem; font-size: .85rem; }
-.snapshot-note, .small-note, .source-directory { font-size: .9rem; color: var(--muted); margin-top: 1.25rem; }
-.source-directory summary { cursor: pointer; color: var(--teal); }
-@media (max-width: 53rem) {
-  .atlas-layout { grid-template-columns: minmax(0,1fr); }
-  .package-detail { position: static; }
-}
+main pre { padding: 1rem; background: var(--panel); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+main pre code { font-size: .87rem; }
+.site-footer { display: flex; gap: 1rem; flex-wrap: wrap; justify-content: space-between; }

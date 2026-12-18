@@ -11,7 +11,6 @@
 <link href="https://fonts.googleapis.com/css2?family=Martian+Mono:wdth,wght@75..112.5,300..600&family=Schibsted+Grotesk:ital,wght@0,400..800;1,400..800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://www.openvax.org/assets/site.css">
   <link rel="stylesheet" href="styles.css">
-  <script src="app.js" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
@@ -32,88 +31,55 @@
   </div>
 </header>
 <main id="main">
-  <section class="hero wrap" id="install">
+  <section class="hero wrap">
     <div class="cli-title">
       <h1>OpenVax CLI</h1>
-      <p class="links"><a href="#cli">Quick start</a> · <a href="#packages">Package atlas</a> · <a href="cloud-genomics/">Cloud guide</a></p>
+      <p class="links"><a href="#install">Install</a> · <a href="#workflow">Examples</a> · <a href="https://www.openvax.org/#software">All OpenVax software</a></p>
     </div>
     <div>
-      <p class="lede">An optional command-line tool that combines <a href="https://github.com/openvax/magnetar">Magnetar</a> for preparing sequencing data with <a href="https://github.com/openvax/vaxrank">Vaxrank</a> for ranking vaccine candidates.</p>
+      <p class="lede">The optional <code>openvax</code> command combines <a href="https://github.com/openvax/magnetar">Magnetar</a> for sequencing analysis and <a href="https://github.com/openvax/vaxrank">Vaxrank</a> for ranking vaccine candidates.</p>
       <div class="install"><span class="prompt">$</span>openvax explain --help</div>
-      <p class="note">Use either program on its own, or let the CLI choose the next step from your inputs. The CLI itself uses only the Python standard library.</p>
+      <p class="note">Use either tool directly, or let the CLI choose a command from your inputs.</p>
+    </div>
+  </section>
+
+  <section class="block" id="install">
+    <div class="wrap">
+      <h2>Install</h2>
+      <div class="body">
+        <p class="prose">The CLI needs Python 3.11 or later and uses only the standard library. Install it from source, then see which commands are available.</p>
+        <pre><code>python -m pip install git+https://github.com/openvax/openvax.git
+openvax check</code></pre>
+        <p class="prose">Install the tools you plan to run on your <code>PATH</code>. You can preview a route before installing them.</p>
+      </div>
     </div>
   </section>
 
   <section class="block" id="workflow">
     <div class="wrap">
-      <h2>Where to start</h2>
+      <h2>Examples</h2>
       <div class="body">
-        <div class="pipe">
-          <ol class="steps">
-            <li class="io"><span class="node">Reads</span><span class="cap">Tumor, normal and RNA</span></li>
-            <li><a class="node" href="https://github.com/openvax/magnetar">Magnetar</a><span class="cap">Prepare the inputs</span></li>
-            <li class="io"><span class="node">Evidence</span><span class="cap">Variants, RNA and HLA type</span></li>
-            <li><a class="node" href="https://github.com/openvax/vaxrank">Vaxrank</a><span class="cap">Rank candidates</span></li>
-            <li class="io"><span class="node">Results</span><span class="cap">Peptides and reports</span></li>
-          </ol>
-        </div>
-        <div class="pkgs">
-          <article class="pkg" id="magnetar">
-            <h4><a href="https://github.com/openvax/magnetar">Magnetar</a></h4>
-            <p>Start here with raw sequencing data. Magnetar plans alignment, variant calling and RNA analysis. It can pass the resulting evidence to Vaxrank.</p>
-            <p class="links"><a href="https://github.com/openvax/magnetar/blob/main/docs/index.md">Documentation</a><a href="cloud-genomics/">Cloud genomics guide</a></p>
-          </article>
-          <article class="pkg" id="vaxrank">
-            <h4><a href="https://github.com/openvax/vaxrank">Vaxrank</a></h4>
-            <p>Start here if you already have variant calls, aligned tumor RNA and HLA alleles. Vaxrank uses RNA support and predicted MHC presentation to rank candidates.</p>
-            <p class="links"><a href="https://www.openvax.org/vaxrank/">Documentation</a><a href="#packages" data-select="vaxrank">Package dependencies</a></p>
-          </article>
-        </div>
+        <h3>Start with variant calls</h3>
+        <p class="prose">With a VCF, aligned tumor RNA and HLA alleles, OpenVax can call Vaxrank directly. <code>explain</code> shows the command without running it.</p>
+        <pre><code>openvax explain --vcf somatic.vcf.gz \
+  --rna-bam tumor.bam --mhc-alleles 'HLA-A*02:01'</code></pre>
+        <p class="prose">Replace <code>explain</code> with <code>run</code> to rank candidates.</p>
+        <h3>Start with sequencing data</h3>
+        <p class="prose">For a <a href="https://github.com/openvax/magnetar/blob/main/docs/manifests.md">Magnetar manifest</a>, build a named plan. The command prints the directory containing the plan and driver.</p>
+        <pre><code>openvax run --manifest case.yaml --run-name baseline -o ./plans</code></pre>
+        <p class="prose">Add <code>--profile site.yaml</code> for a site configuration. Use the printed directory in place of <code>RUN_DIR</code> to estimate cost or inspect progress.</p>
+        <pre><code>openvax estimate RUN_DIR --rates rates.json
+openvax status RUN_DIR --html</code></pre>
+        <p class="prose">Adding <code>--submit-workflow</code> asks Magnetar to submit a fresh manifest plan and run Vaxrank after successful completion. This can start paid workers. Check the selected backend and storage first.</p>
       </div>
     </div>
   </section>
-
-  <section class="block" id="cli">
+  <section class="block" id="help">
     <div class="wrap">
-      <h2>Try the CLI</h2>
+      <h2>More help</h2>
       <div class="body">
-        <p class="prose">Install the CLI from source and preview a command without launching a job. Install the tools that the preview calls when you are ready to run it.</p>
-        <pre><code>python -m pip install git+https://github.com/openvax/openvax.git
-openvax check
-openvax explain --vcf somatic.vcf.gz --rna-bam tumor.bam --mhc-alleles 'HLA-A*02:01'</code></pre>
-        <p class="links"><a href="https://github.com/openvax/openvax/blob/main/docs/index.md">CLI guide</a> · <a href="https://github.com/openvax/openvax">Source</a> · <a href="https://github.com/openvax/openvax/issues">Issues</a></p>
-      </div>
-    </div>
-  </section>
-  <section class="block" id="packages">
-    <div class="wrap">
-      <h2>Package atlas</h2>
-      <div class="body">
-      <p>Explore the libraries behind the workflow and their direct dependencies.</p>
-      <div class="atlas-tools"><label for="package-search">Find a package or task<input id="package-search" type="search" placeholder="Try RNA, alleles, or caching" autocomplete="off" disabled></label></div>
-      <div class="atlas-layout">
-        <div><p id="search-status" class="small-note" role="status">Loading the package map…</p><div id="package-map" class="package-map"></div><div id="empty-search" hidden><p>No packages match that search.</p><button id="clear-search" class="button secondary">Clear search</button></div></div>
-        <aside id="package-detail" class="package-detail" aria-labelledby="detail-name" aria-live="polite" aria-atomic="true"><p class="detail-category">Selection and reporting</p><h3 id="detail-name">Vaxrank</h3><p>Brings variant interpretation, peptide evidence, and prediction together for neoantigen ranking.</p><a href="https://github.com/openvax/vaxrank">Read the Vaxrank documentation</a></aside>
-      </div>
-      <p class="snapshot-note">Dependency relationships are a selected snapshot from October 7, 2026. Only direct runtime links among these 16 packages are shown. Optional, test, and third-party dependencies are omitted. The optional CLI and its external commands are outside this dependency graph.</p>
-      <details class="source-directory"><summary>Browse all package repositories</summary><ul id="repository-directory">
-        <li><a href="https://github.com/openvax/gtfparse">GTFparse</a> — GTF annotation parsing</li>
-        <li><a href="https://github.com/openvax/pyensembl">PyEnsembl</a> — reference genes and sequences</li>
-        <li><a href="https://github.com/openvax/varcode">Varcode</a> — variant consequences</li>
-        <li><a href="https://github.com/openvax/isovar">Isovar</a> — RNA-supported mutant proteins</li>
-        <li><a href="https://github.com/pirl-unc/mhcgnomes">MHCgnomes</a> — MHC allele identity</li>
-        <li><a href="https://github.com/pirl-unc/mhcseqs">MHCseqs</a> — curated MHC sequences</li>
-        <li><a href="https://github.com/openvax/mhcflurry">MHCflurry</a> — class I prediction models</li>
-        <li><a href="https://github.com/openvax/mhctools">MHCTools</a> — shared predictor interfaces</li>
-        <li><a href="https://github.com/openvax/topiary">Topiary</a> — peptide filtering and prioritization</li>
-        <li><a href="https://github.com/openvax/vaxrank">Vaxrank</a> — candidate ranking and reporting</li>
-        <li><a href="https://github.com/openvax/datacache">DataCache</a> — data acquisition and caches</li>
-        <li><a href="https://github.com/iskandr/serializable">Serializable</a> — object serialization</li>
-        <li><a href="https://github.com/openvax/sercol">Sercol</a> — collection helpers</li>
-        <li><a href="https://github.com/iskandr/osteosarc">Osteosarc</a> — research data and read fixtures</li>
-        <li><a href="https://github.com/pirl-unc/oncoref">Oncoref</a> — cancer reference facts</li>
-        <li><a href="https://github.com/pirl-unc/pirlygenes">PirlyGenes</a> — curated gene panels</li>
-      </ul></details>
+        <p class="prose">Use <code>openvax run --help</code> for input options or <code>openvax ngs tools</code> for Magnetar commands.</p>
+        <p class="links"><a href="https://www.openvax.org/#software">OpenVax software overview</a> · <a href="https://github.com/openvax/openvax">CLI source</a> · <a href="https://github.com/openvax/openvax/issues">Report an issue</a></p>
       </div>
     </div>
   </section>
