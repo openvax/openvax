@@ -1,50 +1,18 @@
-# Package atlas website
+# OpenVax CLI and package atlas
 
-The public GitHub Pages site explains the package ecosystem before migration.
-Source lives in `site/`; the `Package atlas` workflow validates PRs and publishes
-that directory from `main`. It does not build or upload Python distributions.
+The project site at [openvax.org/openvax/](https://www.openvax.org/openvax/)
+explains how the optional CLI combines Magnetar and Vaxrank. The homepage
+at [openvax.org](https://www.openvax.org/) is maintained in
+[openvax.github.io](https://github.com/openvax/openvax.github.io).
 
+Both project pages load the main site's `assets/site.css` directly. Keep
+local styles scoped to the package explorer, code examples and reading
+guide. When the main navigation changes, update both HTML headers here.
 The [cloud genomics guide](https://www.openvax.org/openvax/cloud-genomics/)
-reviews large-scale sequencing platforms and explains the proposed Magnetar
-storage layout. Edit the HTML and CSS in `site/cloud-genomics/`. Keep links
-next to the claims they support and distinguish reported results from
-recommendations. The guide uses static HTML and works without JavaScript.
+contains an annotated reading list and proposed storage layout.
 
-## Content and design
-
-Audience: developers and researchers deciding which package handles a task and
-how the packages compose. Start with the conceptual variant-to-candidate
-workflow, then provide a searchable package map, installation choices, and the
-development/release model. Keep existing packages and planned products distinct.
-Use descriptive technical headings and factual explanations; avoid slogans and
-promotional phrasing.
-
-Layout: a diagram-led introduction, grouped package controls, and a persistent
-detail panel. Use left-aligned copy, short lines, visible keyboard focus, and a
-text label for every relationship. Motion only follows navigation and respects
-reduced-motion preferences.
-
-- Palette: ink `#183c56`, paper white `#ffffff`, pale blue `#eaf3f9`, teal
-  `#147d76`, pale teal `#e6f4ef`, and amber `#875b17`.
-- Type: Trebuchet for headings; Aptos or the system sans face for body text.
-
-```text
-Navigation
-Workflow introduction       Three scientific questions
-Five-stage conceptual flow
-Search + relationship legend
-Grouped package map         Selected package details
-Individual wheels | Metapackage | Runtime image
-Independent development and release example
-Migration plan + sources
-```
-
-The package controls are grouped by responsibility, not arranged as a universal
-pipeline. The workflow follows information through numbered stages; the interactive map uses
-direct dependency declarations. This distinction prevents conceptual handoffs
-from being mistaken for package requirements.
-
-## Maintaining the content
+The Package atlas workflow validates PRs and publishes only `site/` from
+`main`. Check keyboard navigation, narrow screens and both color schemes.
 
 - `site/packages.json` holds package roles and the selected dependency graph.
   Its initial edges come from the dated source inventory; package descriptions
