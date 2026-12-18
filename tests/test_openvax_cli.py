@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -191,6 +193,91 @@ def test_route_path_4_multimodal_manifest():
     assert dec.commands[1][:2] == ("magnetar", "finalize")
     assert "--manifest" in dec.commands[1]
     assert "--run-vaxrank" in dec.commands[1]
+
+
+def test_named_route_dry_run_and_backend(tmp_path, capsys):
+    root = tmp_path / "plans with spaces"
+    flags = ["--manifest", "demo patient.json", "--run-name", "baseline review", "--profile", "site one.yaml",
+             "--output", str(root)]
+    assert cli_main(["run", *flags, "--dry-run", "--json"]) == 0
+    build = json.loads(capsys.readouterr().out)["commands"][0]
+    assert not root.exists()
+    assert "--backend" not in build
+    assert build[build.index("--profile") + 1] == "site one.yaml"
+    assert build[build.index("--run-name") + 1] == "baseline review"
+    assert cli_main(["explain", *flags, "--backend", "local", "--json"]) == 0
+    assert "local" in json.loads(capsys.readouterr().out)["commands"][0]
+    assert "--run-name" not in route_request(OpenVaxRequest(run_name="demo")).commands[0]
+    for vcfs in ((), ("example.vcf",)):
+        cmd = route_request(OpenVaxRequest(tumor_dna_bam="input.bam", vcfs=vcfs, run_name="demo")).commands[0]
+        assert cmd[cmd.index("--run-name") + 1] == "demo"
+
+
+@pytest.mark.parametrize("state", ["completed", "planned", "failed", "simulated", "mismatched", "escaped", "old",
+                                   "submit", "submission-failed", "incomplete"])
+def test_named_handoff(tmp_path, monkeypatch, capsys, state):
+    calls = []
+    root = tmp_path / "experiment root"
+    name = "2026-12-18-16h16m46s-demo-PT1-aabbcc0011"
+    destination = (tmp_path if state == "escaped" else root) / name
+    destination.mkdir(parents=True)
+    plan = destination / "workflow_spec.json"
+    driver = destination / "workflow.py"
+    plan.touch()
+    driver.touch()
+    monkeypatch.setattr("shutil.which", lambda exe: exe)
+    submit = state in ("submit", "submission-failed", "incomplete")
+
+    def call(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[0] == "runplz":
+            assert cmd == ["runplz", "local", str(driver), "--outputs-dir", str(destination / "jobs")]
+            return subprocess.CompletedProcess(cmd, 1 if state == "submission-failed" else 0)
+        if cmd[1] == "workflow":
+            if state == "old":
+                return subprocess.CompletedProcess(cmd, 2, "")
+            data = {"run_id": name, "workflow_spec_path": str(plan), "runplz_script_path": str(driver),
+                    "workflow": {"output_uri": str(destination), "runtime": {"backend": "local"},
+                                 "metadata": {"run_id": name}}}
+        elif cmd[1] == "status":
+            assert Path(cmd[2]) == destination
+            current = state
+            if submit:
+                current = "completed" if state == "submit" and any(c[0] == "runplz" for c in calls) else "planned"
+            data = {"state": current, "run_id": "wrong" if state == "mismatched" else name}
+        else:
+            assert cmd[1] == "finalize" and Path(cmd[2]) == destination
+            data = {}
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(data))
+
+    monkeypatch.setattr(subprocess, "run", call)
+    flags = ["--submit-workflow"] if submit else []
+    rc = cli_main(["run", "--manifest", "case.yaml", "--run-name", "demo", "-o", str(root), *flags])
+    completed = state in ("completed", "submit")
+    assert rc == (0 if completed else 2)
+    assert any(c[1] == "finalize" for c in calls) == completed
+    assert sum(c[0] == "runplz" for c in calls) == int(submit)
+    if state == "old":
+        assert "--run-name" in capsys.readouterr().err and len(calls) == 1
+    if state == "escaped":
+        assert len(calls) == 1
+
+
+def test_workflow_views(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr("shutil.which", lambda exe: exe)
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 2 if "old" in cmd else 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert cli_main(["status", "plan root", "--watch", "--html"]) == 0
+    assert cli_main(["estimate", "plan root", "--rates", "site card.json"]) == 0
+    assert calls == [["magnetar", "status", "plan root", "--watch", "--html"],
+                     ["magnetar", "estimate", "plan root", "--rates", "site card.json"]]
+    assert cli_main(["status", "old"]) == 2
+    assert "supports" in capsys.readouterr().err
 
 
 def test_cli_check_explain_direct_execution_and_ngs_passthrough(tmp_path, monkeypatch, capsys):

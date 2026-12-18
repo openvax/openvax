@@ -1,9 +1,7 @@
 # OpenVax
 
-[![Checks](https://github.com/openvax/openvax/actions/workflows/checks.yml/badge.svg)](https://github.com/openvax/openvax/actions/workflows/checks.yml)
-[![Python 3.11–3.14](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-blue)](https://github.com/openvax/openvax/blob/main/pyproject.toml)
-[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
-[![Checked with ty](https://img.shields.io/badge/type--checked-ty-261230)](https://github.com/astral-sh/ty)
+[![CI](https://github.com/openvax/openvax/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/openvax/openvax/actions/workflows/checks.yml)
+[![Docs](https://img.shields.io/badge/docs-CLI_guide-blue)](docs/index.md)
 [![Zero core dependencies](https://img.shields.io/badge/core%20deps-stdlib%20only-brightgreen)](https://github.com/openvax/openvax/blob/main/pyproject.toml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/openvax/openvax/blob/main/LICENSE)
 
@@ -71,9 +69,9 @@ openvax ngs consensus --somatic ILMN_WES=wes.vcf.gz --somatic PB_WGS=pb.vcf.gz -
 
 ## Documentation & Quality
 
-- Local docs: [Pipeline overview](docs/pipeline.md) · [Purity evidence schema](docs/purity-evidence.md) · [Architecture & design](docs/design.md) · [Package inventory](docs/inventory.md)
+- [CLI guide and installation](docs/index.md) · [Purity evidence schema](docs/purity-evidence.md) · [Architecture & design](docs/design.md) · [Package inventory](docs/inventory.md)
 - Magnetar docs: [Architecture](https://github.com/openvax/magnetar/blob/main/docs/index.md) · [Tools & Papers](https://github.com/openvax/magnetar/blob/main/docs/tools.md) · [YAML Manifests & Preflight](https://github.com/openvax/magnetar/blob/main/docs/manifests.md) · [DSL & `runplz 5.0`](https://github.com/openvax/magnetar/blob/main/docs/dsl.md) · [CRAM & uBAM](https://github.com/openvax/magnetar/blob/main/docs/cram-and-ubam.md) · [Holistic QC (`sleuth`)](https://github.com/openvax/magnetar/blob/main/docs/sleuth.md)
-- CI checks ([`.github/workflows/checks.yml`](.github/workflows/checks.yml)) run `ruff check`, `ty check --error-on-warning`, and `pytest` across Python 3.11–3.14 on every push and PR:
+- [CI](.github/workflows/checks.yml) runs Ruff, ty and pytest across Python 3.11–3.14 on pull requests and pushes to `main`. To run the same checks locally, use
   ```bash
   ./lint.sh   # ruff check openvax tests  +  ty check --error-on-warning openvax
   ./test.sh   # pytest unit suite
