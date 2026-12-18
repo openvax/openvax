@@ -97,7 +97,7 @@ OPENVAX_PATHS: tuple[PathDescription, ...] = (
         starts_with="PatientManifest JSON combining Illumina WES/WGS + ONT/PacBio WGS + bulk & single-cell RNA",
         runs="magnetar workflow build (per-stage containers on runplz) -> magnetar consensus -> vaxrank",
         skips="Single-container bottlenecks — right-sizes GPU, CPU, and high-RAM steps automatically",
-        typical_time="Parallel waves on UNC Slurm (Apptainer), Modal, or GCP",
+        typical_time="Parallel waves on Slurm HPC (Apptainer/Singularity), GCP, Modal, Brev, or AWS",
         example_cmd="openvax run --manifest patient.manifest.json --backend slurm --gpu -o ./patient1_out",
     ),
 )
