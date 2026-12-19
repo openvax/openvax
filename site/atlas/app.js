@@ -44,7 +44,7 @@ function renderDetail() {
     element("dt", "", "Provides"), element("dd", "", pkg.output));
   const links = element("div", "detail-links");
   links.append(link("Repository & docs", pkg.repository),
-    link("PyPI package", `https://pypi.org/project/${pkg.id}/`));
+    pkg.guide ? link("User guide", pkg.guide) : link("PyPI package", `https://pypi.org/project/${pkg.id}/`));
   detail.replaceChildren(element("p", "detail-category", pkg.category), title,
     element("p", "", pkg.summary), io, element("p", "boundary", pkg.boundary),
     element("h4", "", "Depends on in this map"),

@@ -2,6 +2,32 @@
   "snapshot": "2026-10-07",
   "packages": [
     {
+      "id": "magnetar",
+      "label": "Magnetar",
+      "category": "Sequencing and workflows",
+      "tagline": "Prepare sequencing data",
+      "input": "DNA and RNA reads, alignments or a sample manifest",
+      "output": "Variant calls, RNA evidence and HLA types",
+      "summary": "Aligns reads and calls variants to prepare inputs for Vaxrank.",
+      "boundary": "You can run Magnetar independently or through the OpenVax CLI.",
+      "repository": "https://github.com/openvax/magnetar",
+      "guide": "https://github.com/openvax/magnetar/blob/main/docs/index.md",
+      "dependencies": []
+    },
+    {
+      "id": "openvax",
+      "label": "OpenVax CLI",
+      "category": "Sequencing and workflows",
+      "tagline": "Preview or run commands",
+      "input": "Sequencing files, a manifest or prepared Vaxrank inputs",
+      "output": "A command preview or the results from the selected tools",
+      "summary": "A thin, optional wrapper that chooses Magnetar and Vaxrank commands based on your inputs.",
+      "boundary": "Install the tools separately. With variants, aligned RNA and HLA alleles, the CLI skips Magnetar.",
+      "repository": "https://github.com/openvax/openvax",
+      "guide": "../",
+      "dependencies": []
+    },
+    {
       "id": "gtfparse",
       "label": "GTFparse",
       "category": "Reference annotations",

@@ -1,4 +1,4 @@
-"""Validate the static atlas and its package references before deployment."""
+"""Validate the CLI guide, cloud guide and package atlas before deployment."""
 
 from html.parser import HTMLParser
 import json
@@ -45,8 +45,14 @@ def main():
                 raise ValueError(f"{source}: missing or escaping local asset: {target}")
             if parsed.fragment and path in pages and unquote(parsed.fragment) not in pages[path].ids:
                 raise ValueError(f"{source}: unknown fragment: {target}")
-    page = pages[root / "index.html"]
-    data = json.loads((root / "packages.json").read_text())
+    for source in (root / "index.html", root / "cloud-genomics/index.html"):
+        page = pages[source]
+        for link in ("https://www.openvax.org/assets/site.css", "https://www.openvax.org/#software"):
+            if link not in page.links:
+                raise ValueError(f"Missing shared stylesheet or software overview in {source}")
+    atlas = root / "atlas"
+    page = pages[atlas / "index.html"]
+    data = json.loads((atlas / "packages.json").read_text())
     packages = data["packages"]
     names = [package["id"] for package in packages]
     if not names or len(set(names)) != len(names):
@@ -59,13 +65,15 @@ def main():
             raise ValueError(f"Invalid package repository: {package['id']}")
         if package["repository"] not in page.links:
             raise ValueError(f"Package missing from static directory: {package['id']}")
+        if "guide" in package and package["guide"] not in page.links:
+            raise ValueError(f"Guide missing from static directory: {package['id']}")
         for dependency in package["dependencies"]:
             if dependency not in names or dependency == package["id"]:
                 raise ValueError(f"Invalid dependency: {package['id']} -> {dependency}")
     if set(page.selections) - set(names):
         raise ValueError("Workflow links refer to unknown packages")
     links = sum(len(p.links) for p in pages.values())
-    print(f"Atlas validated: {len(pages)} pages, {len(names)} packages, {links} links/assets, all dependency targets present.")
+    print(f"Site validated: {len(pages)} pages, {len(names)} packages, {links} links/assets, all dependency targets present.")
 
 
 if __name__ == "__main__":
