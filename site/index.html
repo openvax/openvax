@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="An optional command-line tool combining Magnetar for sequencing analysis and Vaxrank for ranking vaccine candidates.">
-  <title>OpenVax CLI · OpenVax</title>
+  <meta name="description" content="Install the OpenVax CLI, preview the Magnetar and Vaxrank commands for your inputs, and run them when ready.">
+  <title>OpenVax CLI guide</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Martian+Mono:wdth,wght@75..112.5,300..600&family=Schibsted+Grotesk:ital,wght@0,400..800;1,400..800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="https://www.openvax.org/assets/site.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Martian+Mono:wdth,wght@75..112.5,300..600&family=Schibsted+Grotesk:ital,wght@0,400..800;1,400..800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://www.openvax.org/assets/site.css">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -34,56 +34,74 @@
   <section class="hero wrap">
     <div class="cli-title">
       <h1>OpenVax CLI</h1>
-      <p class="links"><a href="#install">Install</a> · <a href="#workflow">Examples</a> · <a href="https://www.openvax.org/#software">All OpenVax software</a></p>
+      <nav aria-label="On this page">
+        <a href="#install">Install</a>
+        <a href="#examples">Examples</a>
+        <a href="#commands">Commands</a>
+      </nav>
     </div>
-    <div>
-      <p class="lede">The optional <code>openvax</code> command combines <a href="https://github.com/openvax/magnetar">Magnetar</a> for sequencing analysis and <a href="https://github.com/openvax/vaxrank">Vaxrank</a> for ranking vaccine candidates.</p>
-      <div class="install"><span class="prompt">$</span>openvax explain --help</div>
-      <p class="note">Use either tool directly, or let the CLI choose a command from your inputs.</p>
-    </div>
+    <p class="lede"><code>openvax</code> is a thin wrapper around two tools.
+      <a href="https://github.com/openvax/magnetar/blob/main/docs/index.md">Magnetar</a> prepares sequencing data.
+      <a href="https://github.com/openvax/vaxrank">Vaxrank</a> ranks vaccine candidates.
+      Use either tool directly or let <code>openvax</code> choose the commands for your inputs.</p>
   </section>
 
   <section class="block" id="install">
     <div class="wrap">
       <h2>Install</h2>
       <div class="body">
-        <p class="prose">The CLI needs Python 3.11 or later and uses only the standard library. Install it from source, then see which commands are available.</p>
-        <pre><code>python -m pip install git+https://github.com/openvax/openvax.git
+        <p>With Python 3.11 or later and Git, install the CLI and check for available tools.</p>
+        <pre><code>python -m pip install \
+  git+https://github.com/<wbr>openvax/openvax.git
 openvax check</code></pre>
-        <p class="prose">Install the tools you plan to run on your <code>PATH</code>. You can preview a route before installing them.</p>
+        <p>The CLI alone can preview commands. To run them, install <a href="https://github.com/openvax/vaxrank#readme">Vaxrank</a> for ranking and <a href="https://github.com/openvax/magnetar#readme">Magnetar</a> if you need sequencing analysis. Make sure the commands are on your <code>PATH</code>.</p>
       </div>
     </div>
   </section>
 
-  <section class="block" id="workflow">
+  <section class="block" id="examples">
     <div class="wrap">
       <h2>Examples</h2>
       <div class="body">
-        <h3>Start with variant calls</h3>
-        <p class="prose">With a VCF, aligned tumor RNA and HLA alleles, OpenVax can call Vaxrank directly. <code>explain</code> shows the command without running it.</p>
-        <pre><code>openvax explain --vcf somatic.vcf.gz \
-  --rna-bam tumor.bam --mhc-alleles 'HLA-A*02:01'</code></pre>
-        <p class="prose">Replace <code>explain</code> with <code>run</code> to rank candidates.</p>
-        <h3>Start with sequencing data</h3>
-        <p class="prose">For a <a href="https://github.com/openvax/magnetar/blob/main/docs/manifests.md">Magnetar manifest</a>, build a named plan. The command prints the directory containing the plan and driver.</p>
-        <pre><code>openvax run --manifest case.yaml --run-name baseline -o ./plans</code></pre>
-        <p class="prose">Add <code>--profile site.yaml</code> for a site configuration. Use the printed directory in place of <code>RUN_DIR</code> to estimate cost or inspect progress.</p>
-        <pre><code>openvax estimate RUN_DIR --rates rates.json
-openvax status RUN_DIR --html</code></pre>
-        <p class="prose">Adding <code>--submit-workflow</code> asks Magnetar to submit a fresh manifest plan and run Vaxrank after successful completion. This can start paid workers. Check the selected backend and storage first.</p>
+        <p><code>explain</code> prints the steps and exact commands without running them. You can try these examples without the files.</p>
+        <h3>Variants, aligned tumor RNA and HLA alleles</h3>
+        <pre><code>openvax explain \
+  --vcf somatic.vcf.gz \
+  --rna-bam tumor.bam \
+  --mhc-alleles 'HLA-A*02:01' \
+  -o ./out</code></pre>
+        <p>OpenVax skips Magnetar and calls <code>vaxrank</code> directly. With your own files and alleles, replace <code>explain</code> with <code>run</code> to save the ranking reports in <code>./out/vaxrank/</code>.</p>
+        <h3>Sequencing data from a vendor</h3>
+        <pre><code>openvax explain \
+  --intake delivery.pdf -o ./out</code></pre>
+        <p>For a supported delivery PDF, the preview shows <code>magnetar run</code> with <code>--run-vaxrank</code>. Magnetar prepares the reads and calls variants before handing the results to Vaxrank.</p>
       </div>
     </div>
   </section>
-  <section class="block" id="help">
+
+  <section class="block" id="commands">
     <div class="wrap">
-      <h2>More help</h2>
+      <h2>Commands</h2>
       <div class="body">
-        <p class="prose">Use <code>openvax run --help</code> for input options or <code>openvax ngs tools</code> for Magnetar commands.</p>
-        <p class="links"><a href="https://www.openvax.org/#software">OpenVax software overview</a> · <a href="https://github.com/openvax/openvax">CLI source</a> · <a href="https://github.com/openvax/openvax/issues">Report an issue</a></p>
+        <dl class="commands">
+          <div><dt><code>openvax guide</code></dt><dd>Compare the steps for prepared files, mixed inputs, raw reads and <a href="https://github.com/openvax/magnetar/blob/main/docs/manifests.md">manifests</a>.</dd></div>
+          <div><dt><code>openvax check</code></dt><dd>List the tools OpenVax can find locally.</dd></div>
+          <div><dt><code>openvax explain</code></dt><dd>Preview the commands for your inputs.</dd></div>
+          <div><dt><code>openvax run</code></dt><dd>Run the selected commands. Add <code>--dry-run</code> to preview.</dd></div>
+          <div><dt><code>openvax ngs tools</code></dt><dd>List available tools. <code>openvax ngs</code> forwards its arguments to <code>magnetar</code>.</dd></div>
+          <div><dt><code>openvax run --help</code></dt><dd>List all input and output options.</dd></div>
+        </dl>
       </div>
     </div>
   </section>
 </main>
-<footer><div class="wrap"><a href="https://www.openvax.org/">OpenVax</a> · <a href="cloud-genomics/">Cloud genomics guide</a> · <a href="#main">Back to top</a></div></footer>
+<footer>
+  <div class="wrap site-footer">
+    <a href="https://www.openvax.org/#software">OpenVax software</a>
+    <a href="atlas/">Package atlas</a>
+    <a href="cloud-genomics/">Cloud genomics guide</a>
+    <a href="https://github.com/openvax/openvax">CLI source</a>
+  </div>
+</footer>
 </body>
 </html>

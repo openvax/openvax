@@ -11,6 +11,15 @@ Working-tree edits were excluded. `oncoref` and `pirlygenes` had tracked local
 changes at inspection time; those changes are not represented here. No source
 checkout or Python environment was changed.
 
+## CLI tools in the atlas
+
+On December 18, 2026, the atlas added
+[OpenVax](https://github.com/openvax/openvax/blob/c8d078ee19e7f0806abc60cd46b641ac68065d57/pyproject.toml)
+and [Magnetar](https://github.com/openvax/magnetar/blob/159f9df5b54b22abd98315a36b759686dce6ccb6/pyproject.toml).
+Both declare an empty list of required runtime dependencies. The atlas omits
+optional dependencies, including the tools that OpenVax calls. The library
+inventory below retains its original snapshot date.
+
 ## Candidate packages
 
 "Core" and "evaluate" are proposed scope, not accepted membership. "External"

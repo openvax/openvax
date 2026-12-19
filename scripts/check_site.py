@@ -1,6 +1,7 @@
-"""Validate CLI pages, shared styles and navigation before deployment."""
+"""Validate the CLI guide, cloud guide and package atlas before deployment."""
 
 from html.parser import HTMLParser
+import json
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -10,6 +11,7 @@ class Page(HTMLParser):
         super().__init__()
         self.ids = set()
         self.links = []
+        self.selections = []
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
@@ -20,6 +22,8 @@ class Page(HTMLParser):
         for attribute in ("href", "src"):
             if attribute in attrs:
                 self.links.append(attrs[attribute])
+        if "data-select" in attrs:
+            self.selections.append(attrs["data-select"])
 
 
 def main():
@@ -46,8 +50,30 @@ def main():
         for link in ("https://www.openvax.org/assets/site.css", "https://www.openvax.org/#software"):
             if link not in page.links:
                 raise ValueError(f"Missing shared stylesheet or software overview in {source}")
-    links = sum(len(page.links) for page in pages.values())
-    print(f"Validated {len(pages)} pages and {links} links/assets.")
+    atlas = root / "atlas"
+    page = pages[atlas / "index.html"]
+    data = json.loads((atlas / "packages.json").read_text())
+    packages = data["packages"]
+    names = [package["id"] for package in packages]
+    if not names or len(set(names)) != len(names):
+        raise ValueError("Package identifiers must be unique and nonempty")
+    required = ("label", "category", "tagline", "summary", "input", "output", "boundary", "repository")
+    for package in packages:
+        if any(not isinstance(package.get(key), str) or not package[key].strip() for key in required):
+            raise ValueError(f"Incomplete package description: {package['id']}")
+        if not package["repository"].startswith("https://github.com/"):
+            raise ValueError(f"Invalid package repository: {package['id']}")
+        if package["repository"] not in page.links:
+            raise ValueError(f"Package missing from static directory: {package['id']}")
+        if "guide" in package and package["guide"] not in page.links:
+            raise ValueError(f"Guide missing from static directory: {package['id']}")
+        for dependency in package["dependencies"]:
+            if dependency not in names or dependency == package["id"]:
+                raise ValueError(f"Invalid dependency: {package['id']} -> {dependency}")
+    if set(page.selections) - set(names):
+        raise ValueError("Workflow links refer to unknown packages")
+    links = sum(len(p.links) for p in pages.values())
+    print(f"Site validated: {len(pages)} pages, {len(names)} packages, {links} links/assets, all dependency targets present.")
 
 
 if __name__ == "__main__":
