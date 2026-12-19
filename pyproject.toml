@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "openvax"
 dynamic = ["version"]
-description = "Friendly, lightweight CLI for OpenVax neoantigen & tumor-specific antigen (TSA) prediction — runs Vaxrank directly when inputs are ready, or delegates heavy NGS prep to magnetar."
+description = "Optional, zero-dependency CLI combining Magnetar sequencing workflows with Vaxrank candidate ranking."
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.11"

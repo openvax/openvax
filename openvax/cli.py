@@ -30,6 +30,7 @@ from .guide import (
 )
 from .router import (
     OPENVAX_PATHS,
+    PATH_MULTIMODAL,
     VALID_BACKENDS,
     OpenVaxRequest,
     execute_route,
@@ -73,6 +74,12 @@ def _add_pipeline_input_flags(p: argparse.ArgumentParser) -> None:
     # Paths 2-4: Optional raw NGS inputs (delegates heavy prep to magnetar)
     g_ngs = p.add_argument_group("Optional Raw NGS Inputs (Paths 2-4 — automatically delegates heavy prep to `magnetar`)")
     g_ngs.add_argument("--manifest", default=None, help="Multi-modality PatientManifest JSON/YAML (Path 4).")
+    g_ngs.add_argument("--run-name", help="Short description for a new Magnetar run under --output.")
+    g_ngs.add_argument("--profile", help="Magnetar site profile for a manifest workflow.")
+    g_ngs.add_argument("--allow-realign", action="store_true", help="Permit realignment explicitly marked in a manifest.")
+    g_ngs.add_argument("--worker-lifetime-seconds", type=int, help="Require runplz to bound each submitted VM lifetime.")
+    g_ngs.add_argument("--submit-workflow", action="store_true",
+                       help="Submit the compiled manifest driver through runplz. May start paid workers.")
     g_ngs.add_argument("--intake", nargs="+", default=None, metavar="SRC", help="Vendor PDF (BostonGene/Tempus), manifest, dir, or cloud URIs.")
     g_ngs.add_argument("--pdf-password", default=None, help="Password for encrypted clinical delivery PDFs.")
     g_ngs.add_argument("--tumor-dna-fastq-1", default=None)
@@ -91,7 +98,7 @@ def _add_pipeline_input_flags(p: argparse.ArgumentParser) -> None:
     g_ngs.add_argument("--gpu", dest="use_gpu", action="store_true", help="Enable GPU acceleration (Parabricks / DeepSomatic / ClairS) in magnetar.")
     g_ngs.add_argument("--gpu-type", default=None, help="GPU model label (e.g. L4, A100).")
     g_ngs.add_argument("--hifiasm-minisv", action="store_true", help="Include Heng Li hifiasm normal assembly + lh3/minisv SV filtering.")
-    g_ngs.add_argument("--backend", default="local", choices=list(VALID_BACKENDS), help="Execution backend for magnetar via runplz (default: local).")
+    g_ngs.add_argument("--backend", choices=list(VALID_BACKENDS), help="Override the site backend (default local without a profile).")
     g_ngs.add_argument("--ngs-preset", default="auto", help="Magnetar NGS preset override (default: auto).")
     g_ngs.add_argument("--ngs-tools", default=None, help="Comma-separated magnetar tool override.")
     g_ngs.add_argument("--reconcile-vcfs", action="store_true", help="Reconcile multi-modality somatic SNV/SV VCFs before Vaxrank.")
@@ -147,6 +154,11 @@ def _request_from_args(args: argparse.Namespace) -> OpenVaxRequest:
         gpu_type=args.gpu_type,
         hifiasm_minisv=bool(args.hifiasm_minisv),
         backend=args.backend,
+        run_name=args.run_name,
+        profile=args.profile,
+        submit_workflow=args.submit_workflow,
+        allow_realign=args.allow_realign,
+        worker_lifetime_seconds=args.worker_lifetime_seconds,
         ngs_preset=args.ngs_preset,
         ngs_tools=args.ngs_tools,
         reconcile_vcfs=bool(args.reconcile_vcfs),
@@ -186,6 +198,17 @@ def build_parser() -> argparse.ArgumentParser:
     _add_pipeline_input_flags(p_run)
     p_run.add_argument("--dry-run", action="store_true", help="Print the chosen path & commands without executing.")
     p_run.add_argument("--json", dest="output_json", action="store_true", help="Emit route decision as JSON.")
+
+    for name, description in (("status", "Inspect workflow progress or write a local HTML timeline."),
+                              ("estimate", "Estimate workflow time and cost from offline rates.")):
+        view = sub.add_parser(name, help=description)
+        view.add_argument("directory", help="Magnetar workflow directory.")
+        view.add_argument("--json", action="store_true")
+        if name == "status":
+            view.add_argument("--watch", action="store_true")
+            view.add_argument("--html", action="store_true")
+        else:
+            view.add_argument("--rates", help="Site rate card JSON.")
 
     # ngs pass-through directly to magnetar
     p_ngs = sub.add_parser("ngs", help="Delegate directly to `magnetar` for heavy NGS commands (intake, workflow, consensus, tools).")
@@ -233,7 +256,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(render_check_report(report, color=use_color))
         return 0
 
-    if args.command == "ngs":
+    if args.command in ("ngs", "status", "estimate"):
         mag_bin = shutil.which("magnetar")
         if mag_bin is None:
             print(
@@ -242,6 +265,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
+        if args.command != "ngs":
+            forwarded = [args.command, args.directory]
+            for flag in ("watch", "html", "json"):
+                if getattr(args, flag, False):
+                    forwarded.append("--" + flag)
+            if getattr(args, "rates", None):
+                forwarded.extend(["--rates", args.rates])
+            proc = subprocess.run([mag_bin, *forwarded], check=False)
+            if proc.returncode == 2:
+                print(f"Check the workflow directory and that your Magnetar supports `magnetar {args.command}`.",
+                      file=sys.stderr)
+            return int(proc.returncode)
         forwarded = list(args.magnetar_args or ())
         if forwarded and forwarded[0] == "--":
             forwarded = forwarded[1:]
@@ -256,17 +291,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"{st.red('openvax: error:', bold=True)} {exc}", file=sys.stderr)
             return 2
 
-        if args.output_json:
+        preview = args.command in ("explain", "plan") or getattr(args, "dry_run", False)
+        workflow_json = args.output_json and not preview and decision.path_id == PATH_MULTIMODAL
+        if args.output_json and not workflow_json:
             print(json.dumps(decision.to_dict(), indent=2))
-        else:
+        elif not args.output_json:
             print(render_route_plan(decision, color=use_color))
 
-        if args.command in ("explain", "plan") or getattr(args, "dry_run", False):
+        if preview:
             return 0
 
         try:
-            return execute_route(decision, dry_run=False)
-        except (ValueError, FileNotFoundError, RuntimeError) as exc:
+            return execute_route(decision, dry_run=False, workflow_json=workflow_json)
+        except (ValueError, OSError, RuntimeError) as exc:
             print(f"{st.red('openvax: error:', bold=True)} {exc}", file=sys.stderr)
             return 2
 

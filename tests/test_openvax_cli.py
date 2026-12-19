@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 
 import pytest
 
@@ -177,6 +178,7 @@ def test_route_path_4_multimodal_manifest():
         OpenVaxRequest(
             sample="PT_7MOD",
             manifest="patient.manifest.json",
+            submit_workflow=True,
             backend="modal",
             use_gpu=True,
             hifiasm_minisv=True,
@@ -185,12 +187,97 @@ def test_route_path_4_multimodal_manifest():
         )
     )
     assert dec.path_id == PATH_MULTIMODAL
-    assert len(dec.commands) == 2
+    assert len(dec.commands) == 1
     assert dec.commands[0][:3] == ("magnetar", "workflow", "build")
     assert "--hifiasm-minisv" in dec.commands[0]
-    assert dec.commands[1][:2] == ("magnetar", "finalize")
-    assert "--manifest" in dec.commands[1]
-    assert "--run-vaxrank" in dec.commands[1]
+    assert "--submit" in dec.commands[0]
+    assert "--manifest" in dec.commands[0]
+    assert "--run-vaxrank" in dec.commands[0]
+
+
+def test_named_route_dry_run_and_backend(tmp_path, capsys):
+    root = tmp_path / "plans with spaces"
+    flags = ["--manifest", "demo patient.json", "--run-name", "baseline review", "--profile", "site one.yaml",
+             "--output", str(root)]
+    assert cli_main(["run", *flags, "--dry-run", "--json"]) == 0
+    build = json.loads(capsys.readouterr().out)["commands"][0]
+    assert not root.exists()
+    assert "--backend" not in build
+    assert build[build.index("--profile") + 1] == "site one.yaml"
+    assert build[build.index("--run-name") + 1] == "baseline review"
+    assert cli_main(["explain", *flags, "--backend", "local", "--json"]) == 0
+    assert "local" in json.loads(capsys.readouterr().out)["commands"][0]
+    assert "--run-name" not in route_request(OpenVaxRequest(run_name="demo")).commands[0]
+    for vcfs in ((), ("example.vcf",)):
+        cmd = route_request(OpenVaxRequest(tumor_dna_bam="input.bam", vcfs=vcfs, run_name="demo")).commands[0]
+        assert cmd[cmd.index("--run-name") + 1] == "demo"
+
+
+@pytest.mark.parametrize("submit", [True, False])
+def test_one_manifest_command_for_plan_or_explicit_submission(tmp_path, monkeypatch, submit):
+    calls = []
+    monkeypatch.setattr("shutil.which", lambda exe: exe)
+
+    def call(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(subprocess, "run", call)
+    flags = ["--submit-workflow", "--worker-lifetime-seconds", "3600"] if submit else []
+    root = tmp_path / "new run"
+    assert cli_main(["run", "--manifest", "case.yaml", "--run-name", "demo 1", "-o", str(root),
+                     "--profile", "site one.yaml", "--allow-realign", "--json", *flags]) == 0
+    assert len(calls) == 1
+    cmd = calls[0]
+    assert cmd[:3] == ["magnetar", "workflow", "build"]
+    assert cmd[cmd.index("--output")+1] == str(root)
+    assert "--backend" not in cmd
+    assert "--json" in cmd and "--allow-realign" in cmd
+    assert ("--submit" in cmd) == submit
+    assert ("--run-vaxrank" in cmd) == submit
+    assert ("3600" in cmd) == submit
+    assert not root.exists()
+
+
+def test_old_magnetar_never_retries_without_flags(monkeypatch, capsys):
+    calls = []
+
+    def call(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 2)
+
+    monkeypatch.setattr("shutil.which", lambda exe: exe)
+    monkeypatch.setattr(subprocess, "run", call)
+    assert cli_main(["run", "--manifest", "case.yaml", "--run-name", "demo", "--submit-workflow"]) == 2
+    assert len(calls) == 1 and "--submit" in capsys.readouterr().err
+
+
+def test_manifest_guards_and_private_previews():
+    with pytest.raises(ValueError):
+        OpenVaxRequest(submit_workflow=True)
+    with pytest.raises(ValueError):
+        OpenVaxRequest(manifest="a", worker_lifetime_seconds=5)
+    plan = route_request(OpenVaxRequest(intake=("fake.pdf",), pdf_password="do-not-display"))
+    assert "do-not-display" in plan.commands[0]
+    assert "do-not-display" not in json.dumps(plan.to_dict())
+    assert "do-not-display" not in render_route_plan(plan)
+
+
+def test_workflow_views(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr("shutil.which", lambda exe: exe)
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 2 if "old" in cmd else 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert cli_main(["status", "plan root", "--watch", "--html"]) == 0
+    assert cli_main(["estimate", "plan root", "--rates", "site card.json"]) == 0
+    assert calls == [["magnetar", "status", "plan root", "--watch", "--html"],
+                     ["magnetar", "estimate", "plan root", "--rates", "site card.json"]]
+    assert cli_main(["status", "old"]) == 2
+    assert "supports" in capsys.readouterr().err
 
 
 def test_cli_check_explain_direct_execution_and_ngs_passthrough(tmp_path, monkeypatch, capsys):
