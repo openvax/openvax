@@ -224,6 +224,12 @@ def render_route_plan(decision: RouteDecision, *, color: bool = True) -> str:
         out.append(f"  {st.dim(f'{idx}.')} {tag}{pad}{name_s}")
         out.append(f"       {detail_s}")
 
+    if decision.generated_files:
+        out.append("")
+        out.append(st.rule("Generated Files (written on run)", tone="cyan"))
+        for fpath, _ in decision.generated_files:
+            out.append(f"  {st.cyan('•', bold=True)} {fpath}")
+
     if decision.missing_for_direct:
         out.append("")
         out.append(st.rule("Needed Before Running Direct Vaxrank", tone="yellow"))

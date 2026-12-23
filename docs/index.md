@@ -30,8 +30,20 @@ Redact sensitive values before sharing them.
 | Raw sequencing or a vendor delivery | Delegate preparation and ranking to `magnetar run`. |
 | A [patient manifest](https://github.com/openvax/magnetar/blob/main/docs/manifests.md) | Build a plan. Add `--submit-workflow` to execute it and `--reconcile-vcfs` to request consensus. |
 
-`--skip-ngs` forces the direct route and ignores raw inputs. For the complete
-flag list, see `openvax run --help`. For worked examples, see the
+`--skip-ngs` forces the direct route and ignores raw inputs. Direct Vaxrank
+routes require a local `--output` directory (cloud `s3://` and `gs://`
+destinations apply to Magnetar `run` routes). Direct `--fusions` accepts
+translated fusion tables or Isovar fusion JSON — Arriba TSV
+(`peptide_sequence`), STAR-Fusion coding-effect TSV (`--examine_coding_effect`
+with `FUSION_TRANSL`), generic translated TSV, or Isovar fusion JSON — rather
+than raw breakpoint files (such as `pbfusion` BEDPE) or untranslated
+STAR-Fusion tables. When combining direct VCF/BAM inputs with `--fusions`,
+OpenVax writes a `vaxrank.input_manifest.v1` JSON file under
+`<output>/vaxrank/` on `run` so Vaxrank pools both candidate sources with
+shared patient, reference, and HLA declarations. Without `--rna-bam`, pass
+`--gene-expression`, `--reference-fallback always`, or `--cancer-type` to opt
+explicitly into DNA-only translation. For the complete flag list, see
+`openvax run --help`. For worked examples, see the
 [quick start](../README.md#quick-start).
 
 ## Name and inspect a workflow
@@ -53,6 +65,10 @@ writes a local plan. Use the directory containing the returned
 openvax estimate "$RUN_DIR" --rates site-rates.json --json
 openvax status "$RUN_DIR" --html
 openvax status "$RUN_DIR" --watch --html
+openvax status "$RUN_DIR" --serve --port 8765
+openvax schedule case.yaml --target-minutes 60
+openvax report "$RUN_DIR" --format md
+openvax dossier --patient PT01 -o "$RUN_DIR/dossier"
 ```
 
 Open `status.html` in that directory. The dashboard tracks a generated
