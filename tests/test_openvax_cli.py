@@ -40,8 +40,8 @@ from openvax import (
     strip_ansi,
     validate_direct_fusion_file,
 )
-from openvax.cli import build_parser, main as cli_main
-
+from openvax.cli import build_parser
+from openvax.cli import main as cli_main
 
 ARRIBA_FUSION_TSV = (
     "#gene1\tgene2\tbreakpoint1\tbreakpoint2\treading_frame\tsplit_reads1\tsplit_reads2\tconfidence\tpeptide_sequence\n"
