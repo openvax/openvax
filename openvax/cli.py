@@ -72,7 +72,18 @@ def _add_pipeline_input_flags(p: argparse.ArgumentParser) -> None:
     )
     g_ready.add_argument("--mhc-allele-status", default=None, help="MHC allele status TSV (e.g. LILAC + T1K).")
     g_ready.add_argument("--mhc-predictor", default=None, help="MHC predictor for Vaxrank (default: mhcflurry when alleles given).")
-    g_ready.add_argument("--fusions", action="append", default=None, metavar="PATH", help="RNA fusion predictions TSV (Arriba / STAR-Fusion / pbfusion).")
+    g_ready.add_argument(
+        "--fusions",
+        action="append",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Translated RNA fusion inputs for Vaxrank: Arriba TSV (peptide_sequence), "
+            "STAR-Fusion coding-effect TSV (--examine_coding_effect with FUSION_TRANSL), "
+            "generic translated TSV, or Isovar fusion JSON (not raw breakpoint tables such as "
+            "pbfusion BEDPE or untranslated STAR-Fusion predictions)."
+        ),
+    )
     g_ready.add_argument("--gene-expression", default=None, help="Linear gene TPM expression table.")
     g_ready.add_argument("--cn-segments", default=None, help="Allele-specific copy-number segments table.")
     g_ready.add_argument("--clonality-input", action="append", default=None, metavar="PATH", help="PURPLE / FACETS / Parakeet clonality & CN input (repeatable).")

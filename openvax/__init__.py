@@ -40,6 +40,7 @@ from .router import (
     is_remote_uri,
     needs_vaxrank_input_manifest,
     route_request,
+    validate_direct_fusion_file,
     vaxrank_input_manifest_path,
 )
 from .style import (
@@ -80,6 +81,7 @@ __all__ = [
     "route_request",
     "should_use_color",
     "strip_ansi",
+    "validate_direct_fusion_file",
     "vaxrank_input_manifest_path",
     "visible_len",
 ]

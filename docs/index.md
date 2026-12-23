@@ -32,9 +32,14 @@ Redact sensitive values before sharing them.
 
 `--skip-ngs` forces the direct route and ignores raw inputs. Direct Vaxrank
 routes require a local `--output` directory (cloud `s3://` and `gs://`
-destinations apply to Magnetar `run` routes). When combining direct VCF/BAM
-inputs with `--fusions`, OpenVax writes a `vaxrank.input_manifest.v1` JSON file
-under `<output>/vaxrank/` on `run` so Vaxrank pools both candidate sources with
+destinations apply to Magnetar `run` routes). Direct `--fusions` accepts
+translated fusion tables or Isovar fusion JSON — Arriba TSV
+(`peptide_sequence`), STAR-Fusion coding-effect TSV (`--examine_coding_effect`
+with `FUSION_TRANSL`), generic translated TSV, or Isovar fusion JSON — rather
+than raw breakpoint files (such as `pbfusion` BEDPE) or untranslated
+STAR-Fusion tables. When combining direct VCF/BAM inputs with `--fusions`,
+OpenVax writes a `vaxrank.input_manifest.v1` JSON file under
+`<output>/vaxrank/` on `run` so Vaxrank pools both candidate sources with
 shared patient, reference, and HLA declarations. Without `--rna-bam`, pass
 `--gene-expression`, `--reference-fallback always`, or `--cancer-type` to opt
 explicitly into DNA-only translation. For the complete flag list, see

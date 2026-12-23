@@ -38,8 +38,29 @@ from openvax import (
     route_request,
     should_use_color,
     strip_ansi,
+    validate_direct_fusion_file,
 )
-from openvax.cli import main as cli_main
+from openvax.cli import build_parser, main as cli_main
+
+
+ARRIBA_FUSION_TSV = (
+    "#gene1\tgene2\tbreakpoint1\tbreakpoint2\treading_frame\tsplit_reads1\tsplit_reads2\tconfidence\tpeptide_sequence\n"
+    "BCR\tABL1\tchr22:23290413\tchr9:130854064\tin-frame\t12\t8\thigh\tAEMLGDLSV|KALLQALQR\n"
+)
+STAR_FUSION_CODING_TSV = (
+    "#FusionName\tJunctionReadCount\tSpanningFragCount\tLeftGene\tLeftBreakpoint\t"
+    "RightGene\tRightBreakpoint\tPROT_FUSION_TYPE\tCDS_LEFT_RANGE\tFUSION_TRANSL\n"
+    "EML4--ALK\t15\t7\tEML4^ENSG00000143924\tchr2:42295517:+\t"
+    "ALK^ENSG00000171094\tchr2:29223528:-\tINFRAME\t1-27\tMGDQKLSVRAEMLGDLSVKALLQALQR\n"
+)
+STAR_FUSION_UNTRANSLATED_TSV = (
+    "#FusionName\tJunctionReadCount\tSpanningFragCount\tLeftGene\tLeftBreakpoint\tRightGene\tRightBreakpoint\n"
+    "EML4--ALK\t15\t7\tEML4^ENSG00000143924\tchr2:42295517:+\tALK^ENSG00000171094\tchr2:29223528:-\n"
+)
+PBFUSION_BREAKPOINT_TSV = (
+    "#chr1\tstart1\tend1\tchr2\tstart2\tend2\n"
+    "chr22\t23290413\t23290414\tchr9\t130854064\t130854065\n"
+)
 
 
 def test_welcome_guide_has_color_plain_mode_and_all_four_paths(capsys):
@@ -631,8 +652,8 @@ def test_direct_vaxrank_rejects_cloud_output_uris_and_creates_no_local_scheme_di
 
 
 def test_direct_vcf_only_fusion_only_and_joint_input_manifest(tmp_path, monkeypatch, capsys):
-    fusion_file = tmp_path / "fusions.tsv"
-    fusion_file.write_text("gene1\tgene2\nBCR\tABL1\n", encoding="utf-8")
+    fusion_file = tmp_path / "arriba.fusions.tsv"
+    fusion_file.write_text(ARRIBA_FUSION_TSV, encoding="utf-8")
 
     # 1. VCF-only: emits --vcf, no --input-manifest, no generated files.
     dec_vcf = route_request(
@@ -860,6 +881,65 @@ def test_direct_rna_cancer_type_and_dna_only_modes(tmp_path):
     assert any("sample metadata only" in w for w in dec_fus_ct.warnings)
 
 
+def test_direct_fusion_format_diagnostics_for_pbfusion_and_star_fusion(tmp_path):
+    import gzip
+
+    arriba_file = tmp_path / "arriba.fusions.tsv"
+    arriba_file.write_text(ARRIBA_FUSION_TSV, encoding="utf-8")
+    arriba_gz = tmp_path / "arriba.fusions.tsv.gz"
+    with gzip.open(arriba_gz, "wt", encoding="utf-8") as fh:
+        fh.write(ARRIBA_FUSION_TSV)
+
+    star_coding = tmp_path / "star-fusion.coding_effect.tsv"
+    star_coding.write_text(STAR_FUSION_CODING_TSV, encoding="utf-8")
+    star_plain = tmp_path / "star-fusion.predictions.tsv"
+    star_plain.write_text(STAR_FUSION_UNTRANSLATED_TSV, encoding="utf-8")
+    pbfusion_file = tmp_path / "kinnex.pbfusion.bedpe"
+    pbfusion_file.write_text(PBFUSION_BREAKPOINT_TSV, encoding="utf-8")
+    generic_file = tmp_path / "generic_fusions.tsv"
+    generic_file.write_text("fusion_name\tprotein_sequence\nBCR--ABL1\tAEMLGDLSV|KALLQALQR\n", encoding="utf-8")
+    isovar_json = tmp_path / "isovar_fusions.json"
+    isovar_json.write_text(json.dumps({"schema": "isovar.candidates.v1", "candidates": []}), encoding="utf-8")
+
+    # Accepted translated / Isovar formats pass validation cleanly.
+    assert validate_direct_fusion_file(arriba_file) == "arriba"
+    assert validate_direct_fusion_file(arriba_gz) == "arriba"
+    assert validate_direct_fusion_file(star_coding) == "star_fusion"
+    assert validate_direct_fusion_file(generic_file) == "generic"
+    assert validate_direct_fusion_file(isovar_json) == "isovar"
+
+    # Raw 6-column pbfusion breakpoint table is rejected with actionable guidance.
+    with pytest.raises(ValueError, match="pbfusion.*translated|translated.*pbfusion"):
+        route_request(
+            OpenVaxRequest(
+                output_dir=str(tmp_path / "out_pb"),
+                fusions=(str(pbfusion_file),),
+                mhc_alleles=("HLA-A*02:01",),
+            )
+        )
+
+    # Plain untranslated STAR-Fusion predictions table is rejected before returning 0 antigens.
+    with pytest.raises(ValueError, match="FUSION_TRANSL.*--examine_coding_effect|--examine_coding_effect.*FUSION_TRANSL"):
+        route_request(
+            OpenVaxRequest(
+                output_dir=str(tmp_path / "out_star"),
+                fusions=(str(star_plain),),
+                mhc_alleles=("HLA-A*02:01",),
+            )
+        )
+
+    # CLI help text documents translated fusion / Isovar requirements rather than raw pbfusion.
+    help_text = build_parser().format_help()
+    run_sub = next(
+        a.choices["run"] for a in build_parser()._actions if hasattr(a, "choices") and isinstance(a.choices, dict) and "run" in a.choices
+    )
+    run_help = run_sub.format_help()
+    assert "FUSION_TRANSL" in run_help
+    assert "Isovar fusion JSON" in run_help
+    assert "(Arriba / STAR-Fusion / pbfusion)" not in run_help
+    assert "openvax" in help_text
+
+
 def test_live_magnetar_cli_parser_accepts_hybrid_and_raw_commands():
     magnetar_cli = pytest.importorskip("magnetar.cli")
     magnetar_assemble = pytest.importorskip("magnetar.assemble")
@@ -946,11 +1026,31 @@ def test_live_vaxrank_validator_accepts_direct_manifest_and_rna_modes(tmp_path):
     vaxrank_parser = pytest.importorskip("vaxrank.cli.arg_parser")
     vaxrank_scope = pytest.importorskip("vaxrank.input_scope")
     vaxrank_ext = pytest.importorskip("vaxrank.external_rescoring")
+    vaxrank_fusion = pytest.importorskip("vaxrank.fusion_input")
+    topiary_fusion = pytest.importorskip("topiary.io_fusion")
 
-    fusion_file = tmp_path / "fusions.tsv"
-    fusion_file.write_text("gene1\tgene2\nBCR\tABL1\n", encoding="utf-8")
-    fusion_file_2 = tmp_path / "fusions2.tsv"
-    fusion_file_2.write_text("gene1\tgene2\nEML4\tALK\n", encoding="utf-8")
+    fusion_file = tmp_path / "arriba.fusions.tsv"
+    fusion_file.write_text(ARRIBA_FUSION_TSV, encoding="utf-8")
+    fusion_file_2 = tmp_path / "star_fusion.coding_effect.tsv"
+    fusion_file_2.write_text(STAR_FUSION_CODING_TSV, encoding="utf-8")
+    star_plain = tmp_path / "star_fusion.plain.tsv"
+    star_plain.write_text(STAR_FUSION_UNTRANSLATED_TSV, encoding="utf-8")
+    pbfusion_file = tmp_path / "kinnex.pbfusion.tsv"
+    pbfusion_file.write_text(PBFUSION_BREAKPOINT_TSV, encoding="utf-8")
+
+    # Validate direct-route fusion fixtures through real Topiary/Vaxrank readers (#50).
+    assert topiary_fusion.detect_fusion_format(fusion_file) == "arriba"
+    assert len(vaxrank_fusion.antigens_from_fusions(fusion_file).antigens) == 1
+    assert topiary_fusion.detect_fusion_format(fusion_file_2) == "star_fusion"
+    assert len(vaxrank_fusion.antigens_from_fusions(fusion_file_2).antigens) == 1
+    # Confirm why openvax rejects untranslated STAR-Fusion (0 antigens) and raw pbfusion (header error).
+    assert len(vaxrank_fusion.antigens_from_fusions(star_plain).antigens) == 0
+    with pytest.raises(ValueError, match="Unrecognized fusion file headers"):
+        topiary_fusion.detect_fusion_format(pbfusion_file)
+    with pytest.raises(ValueError, match="FUSION_TRANSL"):
+        route_request(OpenVaxRequest(fusions=(str(star_plain),), mhc_alleles=("HLA-A*02:01",)))
+    with pytest.raises(ValueError, match="pbfusion"):
+        route_request(OpenVaxRequest(fusions=(str(pbfusion_file),), mhc_alleles=("HLA-A*02:01",)))
 
     cases = [
         # VCF-only + RNA BAM + cancer_type (retained as metadata only)

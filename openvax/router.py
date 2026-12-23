@@ -21,6 +21,8 @@ Decides cleanly between:
 
 from __future__ import annotations
 
+import csv
+import gzip
 import json
 import shutil
 import subprocess
@@ -413,6 +415,110 @@ def encode_magnetar_vaxrank_args(tokens: Sequence[str]) -> list[str]:
     return [f"--vaxrank-arg={tok}" for tok in tokens]
 
 
+_TRANSLATED_FUSION_COLUMNS = frozenset({
+    "peptide_sequence",
+    "protein_sequence",
+    "fusion_protein",
+    "fusion_transl",
+    "fusion_peptide",
+    "sequence",
+})
+
+
+def validate_direct_fusion_file(path: str | Path) -> str:
+    """Validate that an existing local fusion file is rankable by direct Vaxrank.
+
+    Direct Vaxrank ``--fusions`` delegates to Topiary/Vaxrank fusion readers,
+    which require translated junction protein sequences (Arriba
+    ``peptide_sequence``, STAR-Fusion ``--examine_coding_effect`` with
+    ``FUSION_TRANSL``, or a generic translated TSV) or Isovar fusion JSON.
+    Raw breakpoint tables (such as ``pbfusion`` BEDPE/TSV) and untranslated
+    STAR-Fusion prediction files fail or yield zero antigens and are rejected
+    early with actionable guidance.
+
+    Parameters
+    ----------
+    path : str or Path
+        Existing local path to a plain or gzip-compressed fusion file.
+
+    Returns
+    -------
+    str
+        Detected format: ``"arriba"``, ``"star_fusion"``, ``"generic"``, or
+        ``"isovar"``.
+    """
+    file_path = Path(path).expanduser()
+    with file_path.open("rb") as raw_fh:
+        is_gz = raw_fh.read(2) == b"\x1f\x8b"
+    use_gzip = is_gz or file_path.suffix.lower() == ".gz"
+    name_lower = file_path.name.lower()
+
+    if use_gzip:
+        with gzip.open(file_path, "rt", encoding="utf-8", errors="replace", newline="") as fh:
+            text_head = fh.read(4096)
+    else:
+        with file_path.open("r", encoding="utf-8", errors="replace", newline="") as fh:
+            text_head = fh.read(4096)
+
+    stripped = text_head.lstrip()
+    if name_lower.endswith((".json", ".json.gz")) or stripped.startswith(("{", "[")):
+        try:
+            if use_gzip:
+                with gzip.open(file_path, "rt", encoding="utf-8", errors="replace") as fh:
+                    parsed = json.load(fh)
+            else:
+                with file_path.open("r", encoding="utf-8", errors="replace") as fh:
+                    parsed = json.load(fh)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"Fusion JSON file {str(path)!r} is not valid JSON: {exc}"
+            ) from exc
+        if not isinstance(parsed, (dict, list)):
+            raise ValueError(
+                f"Fusion JSON file {str(path)!r} must contain a JSON object or list (Isovar fusion JSON)."
+            )
+        return "isovar"
+
+    header_line = ""
+    for line in text_head.splitlines():
+        if not line.strip() or line.startswith("##"):
+            continue
+        header_line = line
+        break
+    if not header_line:
+        raise ValueError(
+            f"Fusion file {str(path)!r} is empty; expected Arriba TSV, STAR-Fusion coding-effect TSV "
+            "(`FUSION_TRANSL`), generic translated fusion TSV, or Isovar fusion JSON."
+        )
+    delimiter = "\t" if "\t" in header_line else ","
+    headers = [h.lstrip("#").strip() for h in next(csv.reader([header_line], delimiter=delimiter))]
+    header_set = {h.lower() for h in headers}
+
+    if {"gene1", "gene2", "peptide_sequence"} <= header_set and (
+        "breakpoint1" in header_set or "split_reads1" in header_set or "reading_frame" in header_set
+    ):
+        return "arriba"
+    if {"fusionname", "fusion_transl"} <= header_set:
+        return "star_fusion"
+    if {"fusionname", "leftgene", "rightgene"} <= header_set:
+        raise ValueError(
+            f"Fusion file {str(path)!r} appears to be an untranslated STAR-Fusion predictions table "
+            "(missing 'FUSION_TRANSL' column), which yields 0 antigens in Vaxrank. Re-run STAR-Fusion "
+            "with `--examine_coding_effect` and pass `star-fusion.fusion_predictions.abridged.coding_effect.tsv`, "
+            "or supply Arriba TSV (`peptide_sequence`), a generic translated fusion TSV, or Isovar fusion JSON."
+        )
+    if header_set & _TRANSLATED_FUSION_COLUMNS:
+        return "generic"
+    raise ValueError(
+        f"Fusion file {str(path)!r} lacks a translated protein sequence column (headers: {headers}). "
+        "Direct Vaxrank `--fusions` requires Arriba TSV (`peptide_sequence`), STAR-Fusion coding-effect TSV "
+        "(`--examine_coding_effect` with `FUSION_TRANSL`), a generic translated fusion TSV "
+        "(`peptide_sequence`/`protein_sequence`/`fusion_protein`/`fusion_transl`/`sequence`), or Isovar "
+        "fusion JSON. Raw breakpoint files (such as `pbfusion` BEDPE/TSV) must first be translated "
+        "before direct Vaxrank ranking."
+    )
+
+
 def validate_direct_request(req: OpenVaxRequest) -> list[str]:
     """Validate direct Vaxrank route constraints and return non-fatal warnings.
 
@@ -445,6 +551,9 @@ def validate_direct_request(req: OpenVaxRequest) -> list[str]:
             "Cannot combine --fusions with an explicit --input-manifest in --vaxrank-arg; "
             "declare all inputs in one manifest."
         )
+    for fpath in req.fusions:
+        if not is_remote_uri(fpath) and Path(fpath).expanduser().is_file():
+            validate_direct_fusion_file(fpath)
 
     if not req.skip_ngs:
         unsupported_direct: list[str] = []
@@ -660,9 +769,7 @@ def build_vaxrank_argv(req: OpenVaxRequest, *, vaxrank_bin: str = "vaxrank") -> 
         argv.extend(["--gene-expression", req.gene_expression])
     if req.reference_fallback:
         argv.extend(["--reference-fallback", req.reference_fallback])
-    elif has_direct_variants and req.gene_expression:
-        argv.extend(["--reference-fallback", "always"])
-    elif has_direct_variants and not req.rna_bam and req.cancer_type:
+    elif has_direct_variants and (req.gene_expression or (not req.rna_bam and req.cancer_type)):
         argv.extend(["--reference-fallback", "always"])
     if req.cn_segments:
         argv.extend(["--cn-segments", req.cn_segments])
