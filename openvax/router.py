@@ -253,7 +253,7 @@ class StepPreview:
     """One human-readable stage in the routed execution plan."""
 
     name: str
-    engine: str  # "magnetar", "vaxrank", "skip"
+    engine: str  # "magnetar", "runplz", "vaxrank", "skip"
     status: str  # "run", "skip"
     detail: str
 
@@ -425,16 +425,52 @@ _TRANSLATED_FUSION_COLUMNS = frozenset({
 })
 
 
+def is_isovar_fusion_payload(payload: Any) -> bool:
+    """Return True when a parsed JSON payload matches Isovar's candidate/fusion formats.
+
+    Accepts a per-family Isovar result mapping (``schema`` starting with
+    ``"isovar."``), a serialized ``RNACandidateSet`` mapping (``candidates``
+    list plus ``evidence_sets`` without ``schema``), or a non-empty list of
+    such mappings.
+
+    Parameters
+    ----------
+    payload : Any
+        Parsed JSON value loaded from a candidate fusion JSON file.
+
+    Returns
+    -------
+    bool
+        ``True`` if ``payload`` has a recognized Isovar JSON structure.
+    """
+    if isinstance(payload, list):
+        return bool(payload) and all(
+            isinstance(item, dict) and is_isovar_fusion_payload(item)
+            for item in payload
+        )
+    if not isinstance(payload, dict):
+        return False
+    schema = payload.get("schema")
+    if isinstance(schema, str) and schema.startswith("isovar."):
+        return True
+    return (
+        "schema" not in payload
+        and isinstance(payload.get("candidates"), list)
+        and isinstance(payload.get("evidence_sets"), (dict, list))
+    )
+
+
 def validate_direct_fusion_file(path: str | Path) -> str:
     """Validate that an existing local fusion file is rankable by direct Vaxrank.
 
     Direct Vaxrank ``--fusions`` delegates to Topiary/Vaxrank fusion readers,
     which require translated junction protein sequences (Arriba
     ``peptide_sequence``, STAR-Fusion ``--examine_coding_effect`` with
-    ``FUSION_TRANSL``, or a generic translated TSV) or Isovar fusion JSON.
-    Raw breakpoint tables (such as ``pbfusion`` BEDPE/TSV) and untranslated
-    STAR-Fusion prediction files fail or yield zero antigens and are rejected
-    early with actionable guidance.
+    ``FUSION_TRANSL``, or a generic translated TSV) or Isovar fusion JSON
+    (validated via :func:`is_isovar_fusion_payload`). Raw breakpoint tables
+    (such as ``pbfusion`` BEDPE/TSV) and untranslated STAR-Fusion prediction
+    files fail or yield zero antigens and are rejected early with actionable
+    guidance.
 
     Parameters
     ----------
@@ -453,38 +489,46 @@ def validate_direct_fusion_file(path: str | Path) -> str:
     use_gzip = is_gz or file_path.suffix.lower() == ".gz"
     name_lower = file_path.name.lower()
 
-    if use_gzip:
-        with gzip.open(file_path, "rt", encoding="utf-8", errors="replace", newline="") as fh:
-            text_head = fh.read(4096)
-    else:
-        with file_path.open("r", encoding="utf-8", errors="replace", newline="") as fh:
-            text_head = fh.read(4096)
+    first_nonempty = ""
+    header_line = ""
+    with (
+        gzip.open(file_path, "rt", encoding="utf-8", errors="replace", newline="")
+        if use_gzip
+        else file_path.open("r", encoding="utf-8", errors="replace", newline="")
+    ) as fh:
+        for line in fh:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if not first_nonempty:
+                first_nonempty = stripped
+                if name_lower.endswith((".json", ".json.gz")) or first_nonempty.startswith(("{", "[")):
+                    break
+            if stripped.startswith("##"):
+                continue
+            header_line = line
+            break
 
-    stripped = text_head.lstrip()
-    if name_lower.endswith((".json", ".json.gz")) or stripped.startswith(("{", "[")):
+    if name_lower.endswith((".json", ".json.gz")) or first_nonempty.startswith(("{", "[")):
         try:
-            if use_gzip:
-                with gzip.open(file_path, "rt", encoding="utf-8", errors="replace") as fh:
-                    parsed = json.load(fh)
-            else:
-                with file_path.open("r", encoding="utf-8", errors="replace") as fh:
-                    parsed = json.load(fh)
+            with (
+                gzip.open(file_path, "rt", encoding="utf-8", errors="replace")
+                if use_gzip
+                else file_path.open("r", encoding="utf-8", errors="replace")
+            ) as fh:
+                parsed = json.load(fh)
         except json.JSONDecodeError as exc:
             raise ValueError(
                 f"Fusion JSON file {str(path)!r} is not valid JSON: {exc}"
             ) from exc
-        if not isinstance(parsed, (dict, list)):
+        if not is_isovar_fusion_payload(parsed):
             raise ValueError(
-                f"Fusion JSON file {str(path)!r} must contain a JSON object or list (Isovar fusion JSON)."
+                f"Fusion JSON file {str(path)!r} is not a recognized Isovar fusion JSON or RNACandidateSet "
+                "(expected an object with an 'isovar.*' schema or 'candidates' + 'evidence_sets', "
+                "or a non-empty list of such objects)."
             )
         return "isovar"
 
-    header_line = ""
-    for line in text_head.splitlines():
-        if not line.strip() or line.startswith("##"):
-            continue
-        header_line = line
-        break
     if not header_line:
         raise ValueError(
             f"Fusion file {str(path)!r} is empty; expected Arriba TSV, STAR-Fusion coding-effect TSV "
@@ -558,6 +602,7 @@ def validate_direct_request(req: OpenVaxRequest) -> list[str]:
     if not req.skip_ngs:
         unsupported_direct: list[str] = []
         for flag, active in (
+            ("--backend", bool(req.backend and req.backend != "local")),
             ("--transcriptome-fasta", bool(req.transcriptome_fasta)),
             ("--annotation-gtf", bool(req.annotation_gtf)),
             ("--long-reads", req.long_reads),
@@ -619,6 +664,14 @@ def validate_magnetar_run_request(req: OpenVaxRequest) -> None:
     req : OpenVaxRequest
         Request routed to Path 2 (hybrid prep) or Path 3 (full raw NGS).
     """
+    if req.purity_evidence and req.tumor_purity is not None:
+        raise ValueError(
+            "Cannot combine --purity-evidence and --tumor-purity; supply one purity source."
+        )
+    for fpath in req.fusions:
+        if not is_remote_uri(fpath) and Path(fpath).expanduser().is_file():
+            validate_direct_fusion_file(fpath)
+
     for flag, items in (
         ("--vcf", req.vcfs),
         ("--sv-vcf", req.sv_vcfs),
@@ -720,7 +773,7 @@ def validate_manifest_request(req: OpenVaxRequest) -> None:
 
 
 def build_vaxrank_argv(req: OpenVaxRequest, *, vaxrank_bin: str = "vaxrank") -> tuple[str, ...]:
-    """Assemble clean Vaxrank v3.131+ CLI arguments directly from ready inputs.
+    """Assemble clean Vaxrank v3.140+ CLI arguments directly from ready inputs.
 
     Parameters
     ----------

@@ -2,7 +2,7 @@
 
 This specification defines a specimen- and aliquot-level JSON interchange contract for tumor purity estimates produced by DNA callers (e.g. PURPLE, FACETS, PureCN, Sequenza), bulk/single-cell RNA expression estimators (e.g. [Trufflepig](https://github.com/pirl-unc/trufflepig), `pirl-unc/trufflepig#209`), and pathology review, and consumed by downstream tools such as [Vaxrank](https://github.com/openvax/vaxrank)'s direct DNA CCF estimator (`openvax/vaxrank#991`).
 
-Estimation algorithms stay in their producer packages. This repository owns the lightweight, stdlib-only schema, validation, conflict surfacing, selection policy, and interval-sensitivity helpers in [openvax2/purity.py](../openvax2/purity.py).
+Estimation algorithms stay in their producer packages. This repository hosts the versioned JSON schema and example records below, while the stdlib-only Python validators, conflict surfacing, selection policy, and CLI live in [`magnetar/purity.py`](https://github.com/openvax/magnetar/blob/main/magnetar/purity.py) (see [Magnetar's purity and clonality guide](https://github.com/openvax/magnetar/blob/main/docs/clonality.md)).
 
 ## Core invariants
 
@@ -31,7 +31,7 @@ Estimation algorithms stay in their producer packages. This repository owns the 
 ## Producer & consumer integration
 
 - **Trufflepig (`pirl-unc/trufflepig#209`):** Pass `trufflepig.estimate_tumor_purity(...)` output dicts into `purity_estimate_from_trufflepig_result(...)` (or emit the matching JSON directly from Trufflepig) to preserve `overall_estimate`, `overall_lower`/`overall_upper`, `reference_cancer_type`, `reference_expression_source`, component breakdown, integration/fallback path, and lineage/reference gating caveats.
-- **Hartwig PURPLE:** Pass `*.purple.purity.tsv` into `purity_estimate_from_purple_tsv(...)` (automatically discovered by `openvax2 assemble`).
+- **Hartwig PURPLE:** Pass `*.purple.purity.tsv` into `purity_estimate_from_purple_tsv(...)` (automatically discovered by `magnetar assemble`).
 - **Vaxrank (`openvax/vaxrank#991`):** Load a `purity_evidence.v1` JSON record, resolve via `select_purity_for_dna_ccf(...)`, and pass `result.to_vaxrank_direct_ccf_kwargs()` into `estimate_direct_dna_ccf(...)`.
 
 ## Schema and versioned examples
@@ -46,16 +46,18 @@ Estimation algorithms stay in their producer packages. This repository owns the 
 
 ## CLI usage
 
+Run through [`magnetar`](https://github.com/openvax/magnetar) directly (or via `openvax ngs purity ...`):
+
 ```bash
 # Validate and inspect a purity evidence record
-openvax2 purity inspect docs/examples/purity_evidence/conflicting_assays.v1.json
+magnetar purity inspect docs/examples/purity_evidence/conflicting_assays.v1.json
 
 # Select a matched DNA aliquot from differently enriched aliquots
-openvax2 purity select docs/examples/purity_evidence/enriched_aliquots.v1.json \
+magnetar purity select docs/examples/purity_evidence/enriched_aliquots.v1.json \
   --aliquot-id ALQ-EPCAM-SORTED-05 --json
 
 # Explicit RNA-proxy fallback with CCF sensitivity across the input interval
-openvax2 purity select docs/examples/purity_evidence/rna_only.v1.json \
+magnetar purity select docs/examples/purity_evidence/rna_only.v1.json \
   --allow-rna-proxy --rna-proxy-reason "No matched DNA copy-number profile available" \
   --vaf 0.22 --vaf 0.35 --json
 ```

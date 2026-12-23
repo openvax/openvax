@@ -216,9 +216,17 @@ def render_route_plan(decision: RouteDecision, *, color: bool = True) -> str:
             tag = st.badge("MAGNETAR", "magenta")
             name_s = st.magenta(step.name, bold=True)
             detail_s = step.detail
-        else:
+        elif step.engine == "runplz":
+            tag = st.badge("RUNPLZ", "cyan")
+            name_s = st.cyan(step.name, bold=True)
+            detail_s = step.detail
+        elif step.engine == "vaxrank":
             tag = st.badge("VAXRANK", "green")
             name_s = st.green(step.name, bold=True)
+            detail_s = step.detail
+        else:
+            tag = st.badge(step.engine.upper(), "blue")
+            name_s = st.blue(step.name, bold=True)
             detail_s = step.detail
         pad = " " * max(1, 12 - visible_len(tag))
         out.append(f"  {st.dim(f'{idx}.')} {tag}{pad}{name_s}")
