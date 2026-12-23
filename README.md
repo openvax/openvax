@@ -36,7 +36,9 @@ With a Magnetar manifest, `run` writes a plan by default.
 openvax run --manifest case.yaml --profile site.yaml --run-name baseline -o ./plans
 ```
 
-Use `openvax estimate` and `openvax status` with the returned run directory.
+Use `openvax estimate` and `openvax status` (or `openvax status --serve` for
+the live console) with the returned run directory, and `openvax schedule`,
+`openvax report`, or `openvax dossier` for planning and post-run summaries.
 Adding `--submit-workflow` to the manifest command starts a new run and
 may provision paid workers. See the [CLI guide](docs/index.md) for details.
 

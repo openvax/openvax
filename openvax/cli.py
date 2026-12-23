@@ -43,7 +43,12 @@ from .version import __version__
 def _add_pipeline_input_flags(p: argparse.ArgumentParser) -> None:
     """Attach both ready Vaxrank input flags and optional Magnetar NGS input flags."""
     p.add_argument("--sample", default="patient", help="Patient / sample identifier (default: %(default)s).")
-    p.add_argument("--output", "-o", default="./openvax_out", help="Output directory or cloud URI (s3://, gs://).")
+    p.add_argument(
+        "--output",
+        "-o",
+        default="./openvax_out",
+        help="Output directory (local path required for direct Vaxrank and manifest workflow plans; s3:// and gs:// supported on Magnetar run routes).",
+    )
     p.add_argument("--species", default="human", help="Host species (default: %(default)s).")
     p.add_argument("--genome-build", default="GRCh38", help="Reference genome build (default: %(default)s).")
 
@@ -73,7 +78,11 @@ def _add_pipeline_input_flags(p: argparse.ArgumentParser) -> None:
     g_ready.add_argument("--clonality-input", action="append", default=None, metavar="PATH", help="PURPLE / FACETS / Parakeet clonality & CN input (repeatable).")
     g_ready.add_argument("--purity-evidence", default=None, help="Shared DNA/RNA purity_evidence.v1 JSON.")
     g_ready.add_argument("--tumor-purity", type=float, default=None, help="Tumor purity in [0, 1].")
-    g_ready.add_argument("--cancer-type", default=None, help="Cancer type label (e.g. LUAD, SKCM).")
+    g_ready.add_argument(
+        "--cancer-type",
+        default=None,
+        help="Cancer type label (e.g. LUAD, SKCM). On direct Vaxrank DNA-only runs without --rna-bam or --gene-expression, enables cohort proxy expression; when --rna-bam is set without --gene-expression, retained as sample metadata only.",
+    )
     g_ready.add_argument("--reference-fallback", default=None, choices=("never", "rna_alt", "always"))
     g_ready.add_argument("--num-workers", type=int, default=None, help="Parallel worker count for Isovar/Vaxrank RNA assembly.")
     g_ready.add_argument(

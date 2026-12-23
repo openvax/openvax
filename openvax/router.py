@@ -21,8 +21,10 @@ Decides cleanly between:
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -33,6 +35,7 @@ PATH_RAW_NGS = "full_magnetar"
 PATH_MULTIMODAL = "multimodal_magnetar"
 
 VALID_BACKENDS = ("local", "slurm", "modal", "gcp", "colab", "brev", "aws", "ssh")
+VALID_REFERENCE_FALLBACKS = ("never", "rna_alt", "always")
 
 
 @dataclass(frozen=True)
@@ -195,6 +198,19 @@ class OpenVaxRequest:
             raise ValueError(
                 f"duplicate_candidates must be 'error', 'best', or 'worst'; got {self.duplicate_candidates!r}"
             )
+        if self.reference_fallback is not None and self.reference_fallback not in VALID_REFERENCE_FALLBACKS:
+            raise ValueError(
+                f"reference_fallback must be one of {', '.join(VALID_REFERENCE_FALLBACKS)}; "
+                f"got {self.reference_fallback!r}"
+            )
+        if self.tumor_dna_fastq_2 and not self.tumor_dna_fastq_1:
+            raise ValueError("--tumor-dna-fastq-2 requires --tumor-dna-fastq-1.")
+        if self.normal_dna_fastq_2 and not self.normal_dna_fastq_1:
+            raise ValueError("--normal-dna-fastq-2 requires --normal-dna-fastq-1.")
+        if self.rna_fastq_2 and not self.rna_fastq_1:
+            raise ValueError("--rna-fastq-2 requires --rna-fastq-1.")
+        if self.pdf_password and not self.intake:
+            raise ValueError("--pdf-password requires --intake.")
         merged_clonality: list[str] = []
         if self.clonality_input:
             merged_clonality.append(self.clonality_input)
@@ -256,6 +272,7 @@ class RouteDecision:
     warnings: tuple[str, ...] = field(default_factory=tuple)
     missing_for_direct: tuple[str, ...] = field(default_factory=tuple)
     output_dir: str = "./openvax_out"
+    generated_files: tuple[tuple[str, str], ...] = field(default_factory=tuple)
 
     @property
     def preview_commands(self) -> tuple[tuple[str, ...], ...]:
@@ -279,14 +296,340 @@ class RouteDecision:
             "output_dir": self.output_dir,
             "steps": [s.to_dict() for s in self.steps],
             "commands": [list(cmd) for cmd in self.preview_commands],
+            "generated_files": [path for path, _ in self.generated_files],
             "warnings": list(self.warnings),
             "missing_for_direct": list(self.missing_for_direct),
         }
 
 
+def is_remote_uri(path: str) -> bool:
+    """Return True when ``path`` is a remote URI such as ``s3://`` or ``gs://``.
+
+    Parameters
+    ----------
+    path : str
+        Local filesystem path or remote URI.
+
+    Returns
+    -------
+    bool
+        ``True`` if ``path`` contains a URI scheme separator ``://``.
+    """
+    return "://" in str(path)
+
+
+def needs_vaxrank_input_manifest(req: OpenVaxRequest) -> bool:
+    """Return True when direct Vaxrank requires ``--input-manifest`` for fusion inputs.
+
+    Vaxrank requires ``vaxrank.input_manifest.v1`` whenever fusion inputs are
+    combined with direct VCF/BAM inputs or when pooling multiple fusion files.
+
+    Parameters
+    ----------
+    req : OpenVaxRequest
+        Parsed OpenVax routing request.
+
+    Returns
+    -------
+    bool
+        ``True`` when ``--input-manifest`` must be emitted instead of ``--fusions``.
+    """
+    if not req.fusions:
+        return False
+    return bool(req.vcfs or req.sv_vcfs or req.rna_bam) or len(req.fusions) > 1
+
+
+def vaxrank_input_manifest_path(req: OpenVaxRequest) -> Path:
+    """Return the local ``vaxrank.input_manifest.v1`` JSON path for a direct request.
+
+    Parameters
+    ----------
+    req : OpenVaxRequest
+        Parsed OpenVax routing request with a local ``output_dir``.
+
+    Returns
+    -------
+    Path
+        Path to ``<output_dir>/vaxrank/<sample>.input_manifest.json``.
+    """
+    return Path(req.output_dir) / "vaxrank" / f"{req.sample}.input_manifest.json"
+
+
+def build_vaxrank_input_manifest(req: OpenVaxRequest) -> dict[str, Any]:
+    """Build a ``vaxrank.input_manifest.v1`` document for joint or multi-fusion ranking.
+
+    Parameters
+    ----------
+    req : OpenVaxRequest
+        Direct Vaxrank request containing one or more fusion tables.
+
+    Returns
+    -------
+    dict[str, Any]
+        JSON-serializable ``vaxrank.input_manifest.v1`` document accepted by
+        Vaxrank's YAML/JSON input-manifest loader.
+    """
+    if not req.fusions:
+        raise ValueError("build_vaxrank_input_manifest requires at least one fusion input.")
+    doc: dict[str, Any] = {
+        "schema": "vaxrank.input_manifest.v1",
+        "patient_id": req.sample,
+    }
+    if req.genome_build:
+        doc["reference_assembly"] = req.genome_build
+    if req.species:
+        doc["host_species"] = req.species
+    if req.mhc_alleles:
+        doc["mhc_alleles"] = list(req.mhc_alleles)
+    doc["inputs"] = [
+        {
+            "format": "fusions",
+            "path": fpath if is_remote_uri(fpath) else str(Path(fpath).expanduser().resolve()),
+        }
+        for fpath in req.fusions
+    ]
+    if req.vcfs or req.sv_vcfs or req.rna_bam:
+        doc["direct"] = {}
+    return doc
+
+
+def encode_magnetar_vaxrank_args(tokens: Sequence[str]) -> list[str]:
+    """Encode forwarded Vaxrank tokens for ``magnetar run --vaxrank-arg``.
+
+    Uses ``--vaxrank-arg=<token>`` so option tokens starting with ``-`` (such as
+    ``--num-workers`` or ``--duplicate-candidates``) are parsed as values rather
+    than separate Magnetar CLI flags, preserving exact token ordering.
+
+    Parameters
+    ----------
+    tokens : Sequence[str]
+        Ordered Vaxrank CLI argument tokens to forward.
+
+    Returns
+    -------
+    list[str]
+        Encoded ``--vaxrank-arg=<token>`` arguments for ``magnetar run``.
+    """
+    return [f"--vaxrank-arg={tok}" for tok in tokens]
+
+
+def validate_direct_request(req: OpenVaxRequest) -> list[str]:
+    """Validate direct Vaxrank route constraints and return non-fatal warnings.
+
+    Parameters
+    ----------
+    req : OpenVaxRequest
+        Request routed to Path 1 (direct Vaxrank).
+
+    Returns
+    -------
+    list[str]
+        Explicit warnings (for example, when ``--cancer-type`` is retained as
+        sample metadata only and omitted from ``vaxrank``).
+    """
+    if is_remote_uri(req.output_dir):
+        raise ValueError(
+            f"Direct Vaxrank route requires a local --output directory; got {req.output_dir!r}. "
+            "Pass a local directory or use a Magnetar route for cloud URIs (s3://, gs://)."
+        )
+    if req.purity_evidence and req.tumor_purity is not None:
+        raise ValueError(
+            "Cannot combine --purity-evidence and --tumor-purity on direct Vaxrank route; "
+            "supply one purity source."
+        )
+    if needs_vaxrank_input_manifest(req) and any(
+        tok == "--input-manifest" or tok.startswith("--input-manifest=")
+        for tok in req.vaxrank_extra_args
+    ):
+        raise ValueError(
+            "Cannot combine --fusions with an explicit --input-manifest in --vaxrank-arg; "
+            "declare all inputs in one manifest."
+        )
+
+    if not req.skip_ngs:
+        unsupported_direct: list[str] = []
+        for flag, active in (
+            ("--transcriptome-fasta", bool(req.transcriptome_fasta)),
+            ("--annotation-gtf", bool(req.annotation_gtf)),
+            ("--long-reads", req.long_reads),
+            ("--gpu", req.use_gpu),
+            ("--gpu-type", bool(req.gpu_type)),
+            ("--ngs-tools", bool(req.ngs_tools)),
+            ("--ngs-preset", req.ngs_preset != "auto"),
+            ("--force-gpu", bool(req.force_gpu)),
+            ("--force-cpu", bool(req.force_cpu)),
+            ("--hifiasm-minisv", req.hifiasm_minisv),
+            ("--personal-normal-refine", req.personal_normal_refine),
+            ("--pangenome-gfa", bool(req.pangenome_gfa)),
+            ("--reconcile-vcfs", req.reconcile_vcfs),
+        ):
+            if active:
+                unsupported_direct.append(flag)
+        if unsupported_direct:
+            raise ValueError(
+                "Direct Vaxrank route cannot honor NGS/workflow-only option(s): "
+                + ", ".join(unsupported_direct)
+                + ". Supply raw NGS inputs or --manifest, or remove these flags."
+            )
+
+    has_direct_variants = bool(req.vcfs or req.sv_vcfs)
+    if has_direct_variants and req.gene_expression and req.reference_fallback == "never":
+        raise ValueError(
+            "--gene-expression for direct variants conflicts with --reference-fallback never."
+        )
+    if has_direct_variants and not req.rna_bam:
+        if req.reference_fallback == "rna_alt":
+            raise ValueError("--reference-fallback rna_alt requires --rna-bam.")
+        if not req.gene_expression and req.cancer_type and req.reference_fallback == "never":
+            raise ValueError(
+                "--cancer-type DNA-only cohort proxy conflicts with --reference-fallback never."
+            )
+
+    warnings: list[str] = []
+    if req.cancer_type:
+        if req.rna_bam and not req.gene_expression:
+            warnings.append(
+                f"Retaining --cancer-type {req.cancer_type!r} as sample metadata only and omitting it from "
+                "`vaxrank` to preserve RNA-backed analysis (Vaxrank treats --cancer-type without "
+                "--gene-expression as DNA-only cohort proxy expression and rejects combining it with --bam)."
+            )
+        elif not has_direct_variants and not req.gene_expression:
+            warnings.append(
+                f"Retaining --cancer-type {req.cancer_type!r} as sample metadata only and omitting it from "
+                "`vaxrank` because Vaxrank requires direct somatic variants (--vcf) or --gene-expression "
+                "when passing --cancer-type."
+            )
+    return warnings
+
+
+def validate_magnetar_run_request(req: OpenVaxRequest) -> None:
+    """Reject unrepresentable or conflicting options on ``magnetar run`` routes (Paths 2-3).
+
+    Parameters
+    ----------
+    req : OpenVaxRequest
+        Request routed to Path 2 (hybrid prep) or Path 3 (full raw NGS).
+    """
+    for flag, items in (
+        ("--vcf", req.vcfs),
+        ("--sv-vcf", req.sv_vcfs),
+        ("--fusions", req.fusions),
+    ):
+        if len(items) > 1:
+            raise ValueError(
+                f"Multiple {flag} inputs ({len(items)}) cannot be represented by `magnetar run`, "
+                f"which accepts a single existing file per slot. Use a multi-modality --manifest (Path 4) "
+                f"or direct Vaxrank with --skip-ngs (Path 1)."
+            )
+
+    unsupported_run: list[str] = []
+    for flag, active in (
+        ("--force-gpu", bool(req.force_gpu)),
+        ("--force-cpu", bool(req.force_cpu)),
+        ("--hifiasm-minisv", req.hifiasm_minisv),
+        ("--personal-normal-refine", req.personal_normal_refine),
+        ("--pangenome-gfa", bool(req.pangenome_gfa)),
+        ("--reconcile-vcfs", req.reconcile_vcfs),
+    ):
+        if active:
+            unsupported_run.append(flag)
+    if unsupported_run:
+        raise ValueError(
+            "Magnetar `run` routes do not support manifest-workflow option(s): "
+            + ", ".join(unsupported_run)
+            + ". Use a --manifest route (Path 4) or remove these flags."
+        )
+
+    if (req.vcfs or req.sv_vcfs) and req.gene_expression and req.reference_fallback == "never":
+        raise ValueError(
+            "--gene-expression for direct variants conflicts with --reference-fallback never."
+        )
+
+
+def validate_manifest_request(req: OpenVaxRequest) -> None:
+    """Reject options that ``magnetar workflow build`` cannot honor on Path 4.
+
+    Parameters
+    ----------
+    req : OpenVaxRequest
+        Request routed to Path 4 (``--manifest``).
+    """
+    if is_remote_uri(req.output_dir):
+        raise ValueError("Workflow plans require a local --output directory. Configure remote storage in the profile.")
+    if req.reconcile_vcfs and not req.submit_workflow:
+        raise ValueError("--reconcile-vcfs requires --submit-workflow on manifest routes.")
+
+    unsupported_manifest: list[str] = []
+    for flag, active in (
+        ("--species", req.species != "human"),
+        ("--genome-build", req.genome_build != "GRCh38"),
+        ("--vcf", bool(req.vcfs)),
+        ("--sv-vcf", bool(req.sv_vcfs)),
+        ("--germline-vcf", bool(req.germline_vcf)),
+        ("--rna-bam", bool(req.rna_bam)),
+        ("--mhc-alleles", bool(req.mhc_alleles)),
+        ("--mhc-loh-alleles", bool(req.mhc_loh_alleles)),
+        ("--mhc-allele-status", bool(req.mhc_allele_status)),
+        ("--mhc-predictor", bool(req.mhc_predictor)),
+        ("--fusions", bool(req.fusions)),
+        ("--gene-expression", bool(req.gene_expression)),
+        ("--cn-segments", bool(req.cn_segments)),
+        ("--clonality-input", bool(req.clonality_inputs)),
+        ("--purity-evidence", bool(req.purity_evidence)),
+        ("--tumor-purity", req.tumor_purity is not None),
+        ("--cancer-type", bool(req.cancer_type)),
+        ("--reference-fallback", bool(req.reference_fallback)),
+        ("--num-workers", req.num_workers is not None),
+        ("--duplicate-candidates", bool(req.duplicate_candidates)),
+        ("--vaxrank-arg", bool(req.vaxrank_extra_args)),
+        ("--intake", bool(req.intake)),
+        ("--pdf-password", bool(req.pdf_password)),
+        ("--tumor-dna-fastq-1", bool(req.tumor_dna_fastq_1)),
+        ("--tumor-dna-fastq-2", bool(req.tumor_dna_fastq_2)),
+        ("--normal-dna-fastq-1", bool(req.normal_dna_fastq_1)),
+        ("--normal-dna-fastq-2", bool(req.normal_dna_fastq_2)),
+        ("--tumor-dna-bam", bool(req.tumor_dna_bam)),
+        ("--normal-dna-bam", bool(req.normal_dna_bam)),
+        ("--rna-fastq-1", bool(req.rna_fastq_1)),
+        ("--rna-fastq-2", bool(req.rna_fastq_2)),
+        ("--rna-sra-url", bool(req.rna_sra_url)),
+        ("--reference-fasta", bool(req.reference_fasta)),
+        ("--transcriptome-fasta", bool(req.transcriptome_fasta)),
+        ("--annotation-gtf", bool(req.annotation_gtf)),
+        ("--long-reads", req.long_reads),
+        ("--ngs-tools", bool(req.ngs_tools)),
+        ("--ngs-preset", req.ngs_preset != "auto"),
+    ):
+        if active:
+            unsupported_manifest.append(flag)
+    if unsupported_manifest:
+        raise ValueError(
+            "Manifest workflow routes (`--manifest`) cannot honor separate sample inputs or ranking overrides: "
+            + ", ".join(unsupported_manifest)
+            + ". Declare sample inputs in the manifest or run `magnetar finalize` / Path 1 directly."
+        )
+
+
 def build_vaxrank_argv(req: OpenVaxRequest, *, vaxrank_bin: str = "vaxrank") -> tuple[str, ...]:
-    """Assemble clean Vaxrank v3.131+ CLI arguments directly from ready inputs."""
+    """Assemble clean Vaxrank v3.131+ CLI arguments directly from ready inputs.
+
+    Parameters
+    ----------
+    req : OpenVaxRequest
+        Ready-to-rank direct OpenVax request.
+    vaxrank_bin : str, optional
+        Vaxrank executable name or path (default: ``"vaxrank"``).
+
+    Returns
+    -------
+    tuple[str, ...]
+        Complete Vaxrank command-line argv tuple.
+    """
+    validate_direct_request(req)
     out = Path(req.output_dir)
+    has_direct_variants = bool(req.vcfs or req.sv_vcfs)
+    use_manifest = needs_vaxrank_input_manifest(req)
+
     argv: list[str] = [vaxrank_bin]
     for vcf in (*req.vcfs, *req.sv_vcfs):
         argv.extend(["--vcf", vcf])
@@ -298,8 +641,11 @@ def build_vaxrank_argv(req: OpenVaxRequest, *, vaxrank_bin: str = "vaxrank") -> 
         argv.extend(["--genome-fasta", req.reference_fasta])
     if req.rna_bam:
         argv.extend(["--bam", req.rna_bam])
-    for fpath in req.fusions:
-        argv.extend(["--fusions", fpath])
+    if use_manifest:
+        argv.extend(["--input-manifest", str(vaxrank_input_manifest_path(req))])
+    else:
+        for fpath in req.fusions:
+            argv.extend(["--fusions", fpath])
     if req.mhc_alleles:
         argv.extend(["--mhc-alleles", ",".join(req.mhc_alleles)])
     if req.mhc_loh_alleles:
@@ -314,7 +660,9 @@ def build_vaxrank_argv(req: OpenVaxRequest, *, vaxrank_bin: str = "vaxrank") -> 
         argv.extend(["--gene-expression", req.gene_expression])
     if req.reference_fallback:
         argv.extend(["--reference-fallback", req.reference_fallback])
-    elif req.rna_bam and req.gene_expression:
+    elif has_direct_variants and req.gene_expression:
+        argv.extend(["--reference-fallback", "always"])
+    elif has_direct_variants and not req.rna_bam and req.cancer_type:
         argv.extend(["--reference-fallback", "always"])
     if req.cn_segments:
         argv.extend(["--cn-segments", req.cn_segments])
@@ -324,7 +672,12 @@ def build_vaxrank_argv(req: OpenVaxRequest, *, vaxrank_bin: str = "vaxrank") -> 
         argv.extend(["--purity-evidence", req.purity_evidence])
     elif req.tumor_purity is not None:
         argv.extend(["--tumor-purity", f"{req.tumor_purity:.4f}"])
-    if req.cancer_type:
+    emit_cancer_type = (
+        bool(req.cancer_type)
+        and not (req.rna_bam and not req.gene_expression)
+        and (has_direct_variants or bool(req.gene_expression))
+    )
+    if emit_cancer_type and req.cancer_type:
         argv.extend(["--cancer-type", req.cancer_type])
     if req.num_workers is not None:
         argv.extend(["--num-workers", str(req.num_workers)])
@@ -345,12 +698,28 @@ def build_vaxrank_argv(req: OpenVaxRequest, *, vaxrank_bin: str = "vaxrank") -> 
     return tuple(argv)
 
 
-def _build_magnetar_run_argv(
+def build_magnetar_run_argv(
     req: OpenVaxRequest,
     *,
     preset_override: str | None = None,
     magnetar_bin: str = "magnetar",
 ) -> tuple[str, ...]:
+    """Assemble ``magnetar run`` CLI arguments for hybrid (Path 2) or raw NGS (Path 3).
+
+    Parameters
+    ----------
+    req : OpenVaxRequest
+        OpenVax request targeting ``magnetar run``.
+    preset_override : str or None, optional
+        Optional Magnetar preset override (e.g. ``"mhc-rna"`` for Path 2).
+    magnetar_bin : str, optional
+        Magnetar executable name or path (default: ``"magnetar"``).
+
+    Returns
+    -------
+    tuple[str, ...]
+        Complete ``magnetar run`` command-line argv tuple.
+    """
     argv: list[str] = [
         magnetar_bin,
         "run",
@@ -359,6 +728,7 @@ def _build_magnetar_run_argv(
         "--genome-build", req.genome_build,
         "--backend", req.backend or "local",
         "--output", req.output_dir,
+        "--fail-fast",
         "--run-vaxrank",
     ]
     if req.run_name:
@@ -411,35 +781,40 @@ def _build_magnetar_run_argv(
         argv.append("--gpu")
     if req.gpu_type:
         argv.extend(["--gpu-type", req.gpu_type])
+
+    forwarded_vaxrank: list[str] = []
+    if req.mhc_predictor:
+        forwarded_vaxrank.extend(["--mhc-predictor", req.mhc_predictor])
+    if req.reference_fallback:
+        forwarded_vaxrank.extend(["--reference-fallback", req.reference_fallback])
     if req.mhc_loh_alleles:
-        argv.extend(["--vaxrank-arg", "--mhc-loh-alleles", "--vaxrank-arg", ",".join(req.mhc_loh_alleles)])
+        forwarded_vaxrank.extend(["--mhc-loh-alleles", ",".join(req.mhc_loh_alleles)])
+    for extra_clonality in req.clonality_inputs[1:]:
+        forwarded_vaxrank.extend(["--clonality-input", extra_clonality])
     if req.num_workers is not None:
-        argv.extend(["--vaxrank-arg", "--num-workers", "--vaxrank-arg", str(req.num_workers)])
+        forwarded_vaxrank.extend(["--num-workers", str(req.num_workers)])
     if req.duplicate_candidates:
-        argv.extend(["--vaxrank-arg", "--duplicate-candidates", "--vaxrank-arg", req.duplicate_candidates])
-    for extra in req.vaxrank_extra_args:
-        argv.extend(["--vaxrank-arg", extra])
+        forwarded_vaxrank.extend(["--duplicate-candidates", req.duplicate_candidates])
+    forwarded_vaxrank.extend(req.vaxrank_extra_args)
+    argv.extend(encode_magnetar_vaxrank_args(forwarded_vaxrank))
     return tuple(argv)
 
 
-def _multi_input_warnings(req: OpenVaxRequest) -> list[str]:
-    """Warn loudly when repeatable Path 1 flags exceed magnetar run's single-file --existing-* slots."""
-    out: list[str] = []
-    for flag, items in (
-        ("--vcf", req.vcfs),
-        ("--sv-vcf", req.sv_vcfs),
-        ("--fusions", req.fusions),
-        ("--clonality-input", req.clonality_inputs),
-    ):
-        if len(items) > 1:
-            out.append(
-                f"Multiple {flag} inputs ({len(items)}) supplied; `magnetar run` accepts one existing file per slot "
-                f"(using {items[0]!r}). Use a multi-modality --manifest or Path 1 (--skip-ngs) to pass all {len(items)}."
-            )
-    return out
+def build_magnetar_workflow_argv(req: OpenVaxRequest, *, magnetar_bin: str = "magnetar") -> tuple[str, ...]:
+    """Assemble ``magnetar workflow build`` CLI arguments for Path 4 (``--manifest``).
 
+    Parameters
+    ----------
+    req : OpenVaxRequest
+        Multi-modality manifest request.
+    magnetar_bin : str, optional
+        Magnetar executable name or path (default: ``"magnetar"``).
 
-def _build_magnetar_workflow_argv(req: OpenVaxRequest, *, magnetar_bin: str = "magnetar") -> tuple[str, ...]:
+    Returns
+    -------
+    tuple[str, ...]
+        Complete ``magnetar workflow build`` command-line argv tuple.
+    """
     assert req.manifest is not None
     argv = [
         magnetar_bin,
@@ -487,35 +862,120 @@ def route_request(
     vaxrank_bin: str = "vaxrank",
     magnetar_bin: str = "magnetar",
 ) -> RouteDecision:
-    """Classify inputs into one of the 4 OpenVax paths and produce exact commands."""
+    """Classify inputs into one of the 4 OpenVax paths and produce exact commands.
+
+    Parameters
+    ----------
+    req : OpenVaxRequest
+        Parsed OpenVax pipeline request.
+    vaxrank_bin : str, optional
+        Vaxrank executable name or path (default: ``"vaxrank"``).
+    magnetar_bin : str, optional
+        Magnetar executable name or path (default: ``"magnetar"``).
+
+    Returns
+    -------
+    RouteDecision
+        Resolved route plan, step previews, exact command tuples, generated
+        auxiliary files (if any), warnings, and missing-prerequisite diagnostics.
+    """
     warnings: list[str] = []
     missing_direct: list[str] = []
 
     # Path 1: Direct Vaxrank (no heavy NGS inputs OR explicit --skip-ngs)
     if req.skip_ngs or not req.has_raw_ngs_inputs:
+        warnings.extend(validate_direct_request(req))
         if req.skip_ngs and req.has_raw_ngs_inputs:
             warnings.append("--skip-ngs set: ignoring raw NGS inputs and routing straight to Vaxrank.")
+
+        has_direct_variants = bool(req.vcfs or req.sv_vcfs)
+        use_manifest = needs_vaxrank_input_manifest(req)
+        dna_only_mode: str | None = None
+        if has_direct_variants and not req.rna_bam:
+            if req.gene_expression:
+                dna_only_mode = "gene_expression"
+            elif req.cancer_type:
+                dna_only_mode = "cancer_type_proxy"
+            elif req.reference_fallback == "always":
+                dna_only_mode = "reference_fallback"
+
         if not req.has_ready_variant_inputs:
             missing_direct.append("somatic variants (--vcf, --sv-vcf, or --fusions)")
-        if not req.rna_bam and not req.gene_expression and not req.fusions:
-            missing_direct.append("tumor RNA evidence (--rna-bam or --gene-expression)")
-        if not req.mhc_alleles and not req.mhc_allele_status:
+        fusion_only = bool(req.fusions) and not has_direct_variants
+        if not fusion_only and not req.rna_bam and dna_only_mode is None:
+            missing_direct.append(
+                "tumor RNA evidence (--rna-bam, --gene-expression, or explicit DNA-only opt-in via "
+                "--reference-fallback always or --cancer-type)"
+            )
+        if use_manifest:
+            if not req.mhc_alleles:
+                missing_direct.append(
+                    "patient HLA alleles (--mhc-alleles; required in --input-manifest when combining "
+                    "VCF/BAM and fusion inputs)"
+                )
+            if not req.genome_build:
+                missing_direct.append("reference genome assembly (--genome-build)")
+            if not req.sample or not req.sample.strip():
+                missing_direct.append("patient identifier (--sample)")
+        elif not req.mhc_alleles and not req.mhc_allele_status:
             missing_direct.append("patient HLA alleles (--mhc-alleles or --mhc-allele-status)")
 
         vx_cmd = build_vaxrank_argv(req, vaxrank_bin=vaxrank_bin)
+        generated_files: tuple[tuple[str, str], ...] = ()
+        if use_manifest:
+            manifest_content = json.dumps(build_vaxrank_input_manifest(req), indent=2) + "\n"
+            generated_files = ((str(vaxrank_input_manifest_path(req)), manifest_content),)
+
+        if dna_only_mode == "gene_expression":
+            translation_step = StepPreview(
+                name="DNA-only variant translation + bulk gene expression",
+                engine="vaxrank",
+                status="run",
+                detail="No --rna-bam supplied: explicit DNA-only translation (--reference-fallback always) weighted by --gene-expression.",
+            )
+        elif dna_only_mode == "cancer_type_proxy":
+            translation_step = StepPreview(
+                name="DNA-only variant translation + cohort proxy expression",
+                engine="vaxrank",
+                status="run",
+                detail=(
+                    f"No --rna-bam supplied: explicit DNA-only cohort proxy mode "
+                    f"(--cancer-type {req.cancer_type} + --reference-fallback always)."
+                ),
+            )
+        elif dna_only_mode == "reference_fallback":
+            translation_step = StepPreview(
+                name="DNA-only variant translation (--reference-fallback always)",
+                engine="vaxrank",
+                status="run",
+                detail="No --rna-bam supplied: explicit DNA-only annotation translation via varcode MutantTranscript.",
+            )
+        elif not has_direct_variants and req.fusions:
+            translation_step = StepPreview(
+                name="Fusion sequence preparation",
+                engine="vaxrank",
+                status="run",
+                detail="Load fusion peptide candidates directly into Vaxrank for MHC presentation prediction.",
+            )
+        else:
+            detail = "varcode + isovar translate mutant peptides supported by tumor RNA reads."
+            if use_manifest:
+                detail += " Joint VCF/BAM + fusion candidates are pooled via vaxrank.input_manifest.v1."
+            translation_step = StepPreview(
+                name="Variant effects & RNA protein phasing",
+                engine="vaxrank",
+                status="run",
+                detail=detail,
+            )
+
         steps = (
             StepPreview(
                 name="Heavy NGS prep (magnetar)",
                 engine="skip",
                 status="skip",
-                detail="Skipped — ready variant/RNA/HLA inputs go straight to Vaxrank.",
+                detail="Skipped — ready downstream inputs go straight to Vaxrank.",
             ),
-            StepPreview(
-                name="Variant effects & RNA protein phasing",
-                engine="vaxrank",
-                status="run",
-                detail="varcode + isovar translate mutant peptides supported by tumor RNA reads.",
-            ),
+            translation_step,
             StepPreview(
                 name="MHC presentation & TSA vaccine ranking",
                 engine="vaxrank",
@@ -523,11 +983,22 @@ def route_request(
                 detail="mhctools/mhcflurry + vaxrank score and rank top neoantigen vaccine peptides.",
             ),
         )
-        reason = (
-            "Explicit --skip-ngs requested: running Vaxrank directly."
-            if req.skip_ngs
-            else "Ready downstream inputs supplied without raw sequencing files — skipping heavy NGS."
-        )
+        if req.skip_ngs:
+            reason = "Explicit --skip-ngs requested: running Vaxrank directly."
+        elif dna_only_mode == "cancer_type_proxy":
+            reason = (
+                f"Direct DNA-only Vaxrank opt-in via --cancer-type {req.cancer_type} "
+                "cohort proxy (--reference-fallback always) without raw sequencing files."
+            )
+        elif dna_only_mode == "reference_fallback":
+            reason = "Direct DNA-only Vaxrank opt-in via --reference-fallback always without raw sequencing files."
+        elif dna_only_mode == "gene_expression":
+            reason = (
+                "Direct DNA-only Vaxrank opt-in via --gene-expression (--reference-fallback always) "
+                "without raw sequencing files."
+            )
+        else:
+            reason = "Ready downstream inputs supplied without raw sequencing files — skipping heavy NGS."
         return RouteDecision(
             path_id=PATH_DIRECT,
             reason=reason,
@@ -538,13 +1009,13 @@ def route_request(
             warnings=tuple(warnings),
             missing_for_direct=tuple(missing_direct),
             output_dir=req.output_dir,
+            generated_files=generated_files,
         )
 
     # Path 4: Multi-modality PatientManifest -> magnetar workflow (runplz) -> unified finalize (consensus/sleuth/benchmark/vaxrank)
     if req.manifest:
-        if "://" in req.output_dir:
-            raise ValueError("Workflow plans require a local --output directory. Configure remote storage in the profile.")
-        wf_cmd = _build_magnetar_workflow_argv(req, magnetar_bin=magnetar_bin)
+        validate_manifest_request(req)
+        wf_cmd = build_magnetar_workflow_argv(req, magnetar_bin=magnetar_bin)
         if req.submit_workflow:
             warnings.append("Submitting the driver can provision paid workers. Verify shared storage before submission.")
         steps = (
@@ -586,10 +1057,10 @@ def route_request(
         )
 
     # Path 2: Hybrid prep — user ALREADY has somatic VCFs, just needs MHC/RNA/SV prep via magnetar
+    validate_magnetar_run_request(req)
     if req.has_ready_variant_inputs and not (req.tumor_dna_fastq_1 or req.normal_dna_fastq_1):
-        warnings.extend(_multi_input_warnings(req))
         eff_preset = "mhc-rna" if req.ngs_preset == "auto" else req.ngs_preset
-        mag_cmd = _build_magnetar_run_argv(req, preset_override=eff_preset, magnetar_bin=magnetar_bin)
+        mag_cmd = build_magnetar_run_argv(req, preset_override=eff_preset, magnetar_bin=magnetar_bin)
         steps = (
             StepPreview(
                 name="DNA alignment & somatic SNV calling",
@@ -622,8 +1093,7 @@ def route_request(
         )
 
     # Path 3: Full heavy NGS via magnetar -> vaxrank
-    warnings.extend(_multi_input_warnings(req))
-    mag_cmd = _build_magnetar_run_argv(req, magnetar_bin=magnetar_bin)
+    mag_cmd = build_magnetar_run_argv(req, magnetar_bin=magnetar_bin)
     mode_tag = "long-read" if req.long_reads else ("GPU" if req.use_gpu else "CPU")
     steps = (
         StepPreview(
@@ -663,18 +1133,38 @@ def execute_route(
     dry_run: bool = False,
     workflow_json: bool = False,
 ) -> int:
-    """Execute the routed command(s), failing fast with actionable install hints if missing."""
-    if decision.path_id == PATH_DIRECT and decision.missing_for_direct:
-        missing_s = ", ".join(decision.missing_for_direct)
-        raise ValueError(
-            f"Direct Vaxrank path is missing required inputs: {missing_s}. "
-            "Supply them directly or pass raw DNA/RNA inputs so `openvax` can run `magnetar` first."
-        )
+    """Execute the routed command(s), failing fast with actionable install hints if missing.
+
+    Parameters
+    ----------
+    decision : RouteDecision
+        Route plan returned by :func:`route_request`.
+    dry_run : bool, optional
+        If ``True``, validate prerequisites without writing files or launching
+        subprocesses.
+    workflow_json : bool, optional
+        If ``True`` on Path 4, append ``--json`` to ``magnetar workflow build``.
+
+    Returns
+    -------
+    int
+        Exit status ``0`` on success.
+    """
+    if decision.path_id == PATH_DIRECT:
+        if is_remote_uri(decision.output_dir):
+            raise ValueError(
+                f"Direct Vaxrank route requires a local --output directory; got {decision.output_dir!r}."
+            )
+        if decision.missing_for_direct:
+            missing_s = ", ".join(decision.missing_for_direct)
+            raise ValueError(
+                f"Direct Vaxrank path is missing required inputs: {missing_s}. "
+                "Supply them directly or pass raw DNA/RNA inputs so `openvax` can run `magnetar` first."
+            )
     if dry_run:
         return 0
 
-    if decision.path_id == PATH_DIRECT and "://" not in decision.output_dir:
-        Path(decision.output_dir).expanduser().resolve().mkdir(parents=True, exist_ok=True)
+    resolved_cmds: list[tuple[str, tuple[str, ...]]] = []
     for cmd in decision.commands:
         exe = cmd[0]
         resolved = exe if Path(exe).is_file() else shutil.which(exe)
@@ -693,11 +1183,21 @@ def execute_route(
             raise FileNotFoundError(f"Required executable {exe!r} not found on PATH.")
         if workflow_json and decision.path_id == PATH_MULTIMODAL:
             cmd = (*cmd, "--json")
+        resolved_cmds.append((resolved, cmd))
+
+    if decision.path_id == PATH_DIRECT:
+        Path(decision.output_dir).expanduser().resolve().mkdir(parents=True, exist_ok=True)
+    for file_path, content in decision.generated_files:
+        target = Path(file_path).expanduser().resolve()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+
+    for resolved, cmd in resolved_cmds:
         proc = subprocess.run([resolved, *cmd[1:]], check=False)
         if proc.returncode != 0:
             if proc.returncode == 2 and decision.runs_magnetar:
                 options = [x for x in cmd if x in ("--submit", "--run-name", "--profile", "--worker-lifetime-seconds")]
                 if options:
                     raise RuntimeError("Check the inputs and installed Magnetar support for " + ", ".join(options) + ".")
-            raise RuntimeError(f"{exe} failed with exit code {proc.returncode}.")
+            raise RuntimeError(f"{cmd[0]} failed with exit code {proc.returncode}.")
     return 0
