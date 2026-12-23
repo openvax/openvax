@@ -36,11 +36,13 @@ _ECOSYSTEM_COMPONENTS: tuple[tuple[str, str, str, str], ...] = (
     ("vaxrank", "vaxrank", "vaxrank", "Neoantigen & tumor-specific antigen (TSA) vaccine ranking"),
     ("varcode", "varcode", "", "Genomic variant -> mutant protein effect prediction"),
     ("isovar", "isovar", "", "Mutant peptide phasing & RNA read-level confirmation"),
+    ("topiary", "topiary", "topiary", "Unified MHC epitope prediction & ranking DSL"),
     ("mhctools", "mhctools", "", "Unified wrapper for MHC Class I & II presentation predictors"),
     ("mhcflurry", "mhcflurry", "mhcflurry-predict", "Fast open-source MHC Class I binding & presentation"),
     ("magnetar", "magnetar", "magnetar", "Optional heavy multi-modal NGS pipeline (Slurm/Modal/GCP/Colab)"),
     ("runplz", "runplz", "runplz", "Remote execution backend for magnetar (Slurm, Modal, GCP, Colab)"),
-    ("trufflepig", "trufflepig", "trufflepig", "Optional bulk RNA tumor context & purity evidence"),
+    ("pirlygenes", "pirlygenes", "", "Holistic bulk RNA tumor lineage, purity & Sleuth QC"),
+    ("parakeet", "parakeet", "", "Fast CUDA/OpenMP/Metal kernels for unified CN/LOH/clonality"),
 )
 
 
@@ -176,6 +178,11 @@ def render_welcome_guide(*, color: bool = True) -> str:
         ("openvax check", "See which tools & paths are ready in your environment right now"),
         ("openvax explain ...", "Preview which path & commands your inputs will take (dry run)"),
         ("openvax run ...", "Auto-route: run Vaxrank directly, or run Magnetar NGS -> Vaxrank"),
+        ("openvax status ...", "Inspect workflow progress or serve the live web console (--serve)"),
+        ("openvax estimate ...", "Simulate workflow wall time and cost from offline site rates"),
+        ("openvax schedule ...", "Plan machines, sharding & CPU/GPU tools for a <1hr target"),
+        ("openvax report ...", "Generate end-of-run report (machines, tools, timings, data)"),
+        ("openvax dossier ...", "Build a self-contained HTML/SVG + JSON Sample Dossier"),
         ("openvax ngs ...", "Pass any subcommand straight to `magnetar` (intake, workflow, consensus)"),
     ]
     for cmd_s, desc in cmds:

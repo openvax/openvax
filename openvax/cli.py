@@ -59,16 +59,29 @@ def _add_pipeline_input_flags(p: argparse.ArgumentParser) -> None:
         default=None,
         help="Patient HLA/MHC alleles (comma-separated or repeatable, e.g. HLA-A*02:01,HLA-B*07:02).",
     )
+    g_ready.add_argument(
+        "--mhc-loh-alleles",
+        action="append",
+        default=None,
+        help="HLA/MHC alleles lost via tumor LOH (comma-separated or repeatable).",
+    )
     g_ready.add_argument("--mhc-allele-status", default=None, help="MHC allele status TSV (e.g. LILAC + T1K).")
     g_ready.add_argument("--mhc-predictor", default=None, help="MHC predictor for Vaxrank (default: mhcflurry when alleles given).")
     g_ready.add_argument("--fusions", action="append", default=None, metavar="PATH", help="RNA fusion predictions TSV (Arriba / STAR-Fusion / pbfusion).")
     g_ready.add_argument("--gene-expression", default=None, help="Linear gene TPM expression table.")
     g_ready.add_argument("--cn-segments", default=None, help="Allele-specific copy-number segments table.")
-    g_ready.add_argument("--clonality-input", default=None, help="PURPLE / FACETS clonality & CN input.")
+    g_ready.add_argument("--clonality-input", action="append", default=None, metavar="PATH", help="PURPLE / FACETS / Parakeet clonality & CN input (repeatable).")
     g_ready.add_argument("--purity-evidence", default=None, help="Shared DNA/RNA purity_evidence.v1 JSON.")
     g_ready.add_argument("--tumor-purity", type=float, default=None, help="Tumor purity in [0, 1].")
     g_ready.add_argument("--cancer-type", default=None, help="Cancer type label (e.g. LUAD, SKCM).")
     g_ready.add_argument("--reference-fallback", default=None, choices=("never", "rna_alt", "always"))
+    g_ready.add_argument("--num-workers", type=int, default=None, help="Parallel worker count for Isovar/Vaxrank RNA assembly.")
+    g_ready.add_argument(
+        "--duplicate-candidates",
+        default=None,
+        choices=("error", "best", "worst"),
+        help="Vaxrank/Topiary duplicate-candidate policy when isoforms produce differing scores (e.g. 'best').",
+    )
     g_ready.add_argument("--vaxrank-arg", action="append", default=None, metavar="ARG", help="Extra arg forwarded to vaxrank (repeatable).")
 
     # Paths 2-4: Optional raw NGS inputs (delegates heavy prep to magnetar)
@@ -96,8 +109,12 @@ def _add_pipeline_input_flags(p: argparse.ArgumentParser) -> None:
     g_ngs.add_argument("--annotation-gtf", default=None)
     g_ngs.add_argument("--long-reads", action="store_true", help="Enable ONT/PacBio long-read mode in magnetar.")
     g_ngs.add_argument("--gpu", dest="use_gpu", action="store_true", help="Enable GPU acceleration (Parabricks / DeepSomatic / ClairS) in magnetar.")
-    g_ngs.add_argument("--gpu-type", default=None, help="GPU model label (e.g. L4, A100).")
+    g_ngs.add_argument("--gpu-type", default=None, help="GPU model label (e.g. G4, L4, A100).")
+    g_ngs.add_argument("--force-gpu", action="append", default=None, metavar="STAGE", help="Force a manifest stage ID/glob to its GPU implementation (repeatable).")
+    g_ngs.add_argument("--force-cpu", action="append", default=None, metavar="STAGE", help="Force a manifest stage ID/glob to its CPU implementation (repeatable).")
     g_ngs.add_argument("--hifiasm-minisv", action="store_true", help="Include Heng Li hifiasm normal assembly + lh3/minisv SV filtering.")
+    g_ngs.add_argument("--personal-normal-refine", action="store_true", help="Enable opt-in 100%%-read hifiasm diploid personal normal & chr6p MHC refinement.")
+    g_ngs.add_argument("--pangenome-gfa", default=None, help="Optional HPRC minigraph pangenome GFA path/URI for personal normal refinement.")
     g_ngs.add_argument("--backend", choices=list(VALID_BACKENDS), help="Override the site backend (default local without a profile).")
     g_ngs.add_argument("--ngs-preset", default="auto", help="Magnetar NGS preset override (default: auto).")
     g_ngs.add_argument("--ngs-tools", default=None, help="Comma-separated magnetar tool override.")
@@ -105,13 +122,20 @@ def _add_pipeline_input_flags(p: argparse.ArgumentParser) -> None:
     g_ngs.add_argument("--skip-ngs", action="store_true", help="Force Path 1 (skip magnetar and run Vaxrank directly).")
 
 
-def _request_from_args(args: argparse.Namespace) -> OpenVaxRequest:
-    alleles: list[str] = []
-    for raw in args.mhc_alleles or ():
+def _split_csv_flags(values: Sequence[str] | None) -> tuple[str, ...]:
+    out: list[str] = []
+    for raw in values or ():
         for tok in str(raw).split(","):
             cleaned = tok.strip()
-            if cleaned and cleaned not in alleles:
-                alleles.append(cleaned)
+            if cleaned and cleaned not in out:
+                out.append(cleaned)
+    return tuple(out)
+
+
+def _request_from_args(args: argparse.Namespace) -> OpenVaxRequest:
+    alleles = _split_csv_flags(args.mhc_alleles)
+    loh_alleles = _split_csv_flags(args.mhc_loh_alleles)
+    clonality_inputs = tuple(args.clonality_input or ())
     return OpenVaxRequest(
         sample=args.sample,
         output_dir=args.output,
@@ -121,17 +145,21 @@ def _request_from_args(args: argparse.Namespace) -> OpenVaxRequest:
         sv_vcfs=tuple(args.sv_vcf or ()),
         germline_vcf=args.germline_vcf,
         rna_bam=args.rna_bam,
-        mhc_alleles=tuple(alleles),
+        mhc_alleles=alleles,
+        mhc_loh_alleles=loh_alleles,
         mhc_allele_status=args.mhc_allele_status,
         mhc_predictor=args.mhc_predictor,
         fusions=tuple(args.fusions or ()),
         gene_expression=args.gene_expression,
         cn_segments=args.cn_segments,
-        clonality_input=args.clonality_input,
+        clonality_input=clonality_inputs[0] if clonality_inputs else None,
+        clonality_inputs=clonality_inputs,
         purity_evidence=args.purity_evidence,
         tumor_purity=args.tumor_purity,
         cancer_type=args.cancer_type,
         reference_fallback=args.reference_fallback,
+        num_workers=args.num_workers,
+        duplicate_candidates=args.duplicate_candidates,
         vaxrank_extra_args=tuple(args.vaxrank_arg or ()),
         manifest=args.manifest,
         intake=tuple(args.intake or ()),
@@ -152,7 +180,11 @@ def _request_from_args(args: argparse.Namespace) -> OpenVaxRequest:
         long_reads=bool(args.long_reads),
         use_gpu=bool(args.use_gpu),
         gpu_type=args.gpu_type,
+        force_gpu=tuple(args.force_gpu or ()),
+        force_cpu=tuple(args.force_cpu or ()),
         hifiasm_minisv=bool(args.hifiasm_minisv),
+        personal_normal_refine=bool(args.personal_normal_refine),
+        pangenome_gfa=args.pangenome_gfa,
         backend=args.backend,
         run_name=args.run_name,
         profile=args.profile,
@@ -199,7 +231,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--dry-run", action="store_true", help="Print the chosen path & commands without executing.")
     p_run.add_argument("--json", dest="output_json", action="store_true", help="Emit route decision as JSON.")
 
-    for name, description in (("status", "Inspect workflow progress or write a local HTML timeline."),
+    for name, description in (("status", "Inspect workflow progress, write status.html, or launch the live web console (--serve)."),
                               ("estimate", "Estimate workflow time and cost from offline rates.")):
         view = sub.add_parser(name, help=description)
         view.add_argument("directory", help="Magnetar workflow directory.")
@@ -207,8 +239,23 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "status":
             view.add_argument("--watch", action="store_true")
             view.add_argument("--html", action="store_true")
+            view.add_argument("--serve", action="store_true", help="Serve the live auto-updating Magnetar web console.")
+            view.add_argument("--host", default=None, help="Bind host for --serve (default: 127.0.0.1).")
+            view.add_argument("--port", type=int, default=None, help="Bind port for --serve (default: 8765).")
+            view.add_argument("--publish-uri", default=None, help="Optional local dir or gs:// URI to publish live snapshots during --serve.")
+            view.add_argument("--stage", default=None, help="Inspect one stage and its scheduling decisions.")
+            view.add_argument("--at", default=None, help="Replay dispatch at an ISO 8601 timestamp with timezone.")
+            view.add_argument("--prebake-progress", default=None, help="Explicit path to prebake-progress.json/.jsonl.")
         else:
             view.add_argument("--rates", help="Site rate card JSON.")
+
+    for name, description in (
+        ("schedule", "Plan machines, sharding, and canonical CPU/GPU tool choices via `magnetar schedule`."),
+        ("report", "Generate an end-of-run execution report (machines, tools, timings, data) via `magnetar report`."),
+        ("dossier", "Build a self-contained HTML/SVG + JSON Sample Dossier via `magnetar dossier`."),
+    ):
+        p_fwd = sub.add_parser(name, help=description)
+        p_fwd.add_argument("magnetar_args", nargs=argparse.REMAINDER, help=f"Arguments forwarded verbatim to `magnetar {name}`.")
 
     # ngs pass-through directly to magnetar
     p_ngs = sub.add_parser("ngs", help="Delegate directly to `magnetar` for heavy NGS commands (intake, workflow, consensus, tools).")
@@ -217,9 +264,40 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+_PASSTHROUGH_SUBCOMMANDS = frozenset({"ngs", "schedule", "report", "dossier"})
+
+
+def _parse_passthrough(argv: Sequence[str] | None) -> argparse.Namespace | None:
+    """Bypass argparse flag parsing for Magnetar pass-through subcommands (e.g. ``openvax dossier --patient ...``)."""
+    tokens = list(sys.argv[1:] if argv is None else argv)
+    force_color: bool | None = None
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "--color":
+            if force_color is False:
+                return None  # let argparse report mutually exclusive error
+            force_color = True
+            idx += 1
+        elif tok == "--no-color":
+            if force_color is True:
+                return None
+            force_color = False
+            idx += 1
+        else:
+            break
+    if idx >= len(tokens) or tokens[idx] not in _PASSTHROUGH_SUBCOMMANDS:
+        return None
+    subcmd = tokens[idx]
+    rest = tokens[idx + 1 :]
+    if rest in (["-h"], ["--help"]):
+        return None
+    return argparse.Namespace(command=subcmd, force_color=force_color, magnetar_args=rest)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = _parse_passthrough(argv) or parser.parse_args(argv)
     use_color = should_use_color(force=args.force_color)
     st = Styler(color=use_color)
 
@@ -256,7 +334,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(render_check_report(report, color=use_color))
         return 0
 
-    if args.command in ("ngs", "status", "estimate"):
+    if args.command in ("ngs", "status", "estimate", "schedule", "report", "dossier"):
         mag_bin = shutil.which("magnetar")
         if mag_bin is None:
             print(
@@ -265,13 +343,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
-        if args.command != "ngs":
+        if args.command in ("status", "estimate"):
             forwarded = [args.command, args.directory]
-            for flag in ("watch", "html", "json"):
+            for flag in ("watch", "html", "serve", "json"):
                 if getattr(args, flag, False):
                     forwarded.append("--" + flag)
-            if getattr(args, "rates", None):
-                forwarded.extend(["--rates", args.rates])
+            for opt, attr in (
+                ("--rates", "rates"),
+                ("--host", "host"),
+                ("--port", "port"),
+                ("--publish-uri", "publish_uri"),
+                ("--stage", "stage"),
+                ("--at", "at"),
+                ("--prebake-progress", "prebake_progress"),
+            ):
+                val = getattr(args, attr, None)
+                if val is not None:
+                    forwarded.extend([opt, str(val)])
             proc = subprocess.run([mag_bin, *forwarded], check=False)
             if proc.returncode == 2:
                 print(f"Check the workflow directory and that your Magnetar supports `magnetar {args.command}`.",
@@ -280,6 +368,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         forwarded = list(args.magnetar_args or ())
         if forwarded and forwarded[0] == "--":
             forwarded = forwarded[1:]
+        if args.command != "ngs":
+            forwarded = [args.command, *forwarded]
         proc = subprocess.run([mag_bin, *forwarded], check=False)
         return int(proc.returncode)
 
