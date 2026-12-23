@@ -65,7 +65,7 @@ Before considering any task complete:
     2. **Hybrid Prep** (delegates lightweight HLA/RNA prep to [`openvax/magnetar`](https://github.com/openvax/magnetar), then runs `vaxrank`).
     3. **Raw Sequencing / Vendor PDF** (delegates full NGS calling via `magnetar` on `runplz`, then runs `vaxrank`).
     4. **Multi-Modality Patient Manifest** (delegates 7-modality `magnetar` workflows + `magnetar consensus`, then runs `vaxrank`).
-  - The static OpenVax ecosystem atlas (`site/`) and cross-package release helpers (`scripts/`, `releases/`).
+  - The static OpenVax CLI guide, cloud genomics guide, and ecosystem package atlas (`site/`, validated by `scripts/check_site.py`).
 - Heavyweight NGS alignment, variant/SV calling, personal normal assembly (`hifiasm`/`minisv`), scRNA, and `runplz` workflow execution live in the dedicated sister repo **[`openvax/magnetar`](https://github.com/openvax/magnetar)**.
 - Keep `openvax` **zero-dependency** (pure Python stdlib — `vaxrank`, `mhcflurry`, and `magnetar` stay optional).
 - Never commit patient PHI, vendor credentials, or large sequencing fixtures.

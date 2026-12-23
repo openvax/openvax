@@ -1,14 +1,14 @@
 {
-  "snapshot": "2026-10-07",
+  "snapshot": "2026-12-23",
   "packages": [
     {
       "id": "magnetar",
       "label": "Magnetar",
       "category": "Sequencing and workflows",
       "tagline": "Prepare sequencing data",
-      "input": "DNA and RNA reads, alignments or a sample manifest",
-      "output": "Variant calls, RNA evidence and HLA types",
-      "summary": "Aligns reads and calls variants to prepare inputs for Vaxrank.",
+      "input": "DNA and RNA reads, alignments, vendor PDFs, or a patient manifest",
+      "output": "Somatic and germline VCFs, RNA evidence, fusions, HLA status, purity, and sample dossiers",
+      "summary": "Aligns reads, calls variants and fusions, and builds multi-container runplz workflows feeding Vaxrank.",
       "boundary": "You can run Magnetar independently or through the OpenVax CLI.",
       "repository": "https://github.com/openvax/magnetar",
       "guide": "https://github.com/openvax/magnetar/blob/main/docs/index.md",
@@ -19,12 +19,24 @@
       "label": "OpenVax CLI",
       "category": "Sequencing and workflows",
       "tagline": "Preview or run commands",
-      "input": "Sequencing files, a manifest or prepared Vaxrank inputs",
+      "input": "Sequencing files, a manifest, or prepared Vaxrank inputs",
       "output": "A command preview or the results from the selected tools",
-      "summary": "A thin, optional wrapper that chooses Magnetar and Vaxrank commands based on your inputs.",
-      "boundary": "Install the tools separately. With variants, aligned RNA and HLA alleles, the CLI skips Magnetar.",
+      "summary": "A zero-dependency optional wrapper that routes inputs to Vaxrank directly or through Magnetar.",
+      "boundary": "Install the underlying tools separately. With variants, aligned RNA, and HLA alleles, the CLI skips Magnetar.",
       "repository": "https://github.com/openvax/openvax",
       "guide": "../",
+      "dependencies": []
+    },
+    {
+      "id": "runplz",
+      "label": "runplz",
+      "category": "Sequencing and workflows",
+      "tagline": "Run containerized jobs across backends",
+      "input": "Python workflow functions, container images, and storage references",
+      "output": "Scheduled job runs, status events, and published outputs",
+      "summary": "Modal-shaped job harness executing Magnetar stages across local Docker, Slurm, Modal, GCP, Brev, AWS, SSH, and Colab.",
+      "boundary": "Handles worker scheduling, retries, and artifact publication; Magnetar defines the genomics stages.",
+      "repository": "https://github.com/pirl-unc/runplz",
       "dependencies": []
     },
     {
@@ -56,20 +68,35 @@
       ]
     },
     {
+      "id": "orfdata",
+      "label": "ORFdata",
+      "category": "Reference annotations",
+      "tagline": "Curate noncanonical ORF proteomes",
+      "input": "PyEnsembl transcripts and curated ORF catalogs",
+      "output": "Evidence-backed noncanonical ORF models and reference proteomes",
+      "summary": "Supplies reference proteomes and experimental translation evidence for noncanonical open reading frames on PyEnsembl transcripts.",
+      "boundary": "Owns noncanonical ORF models and translation evidence; Varcode and Isovar apply them to patient variants and reads.",
+      "repository": "https://github.com/openvax/orfdata",
+      "dependencies": [
+        "datacache",
+        "pyensembl"
+      ]
+    },
+    {
       "id": "varcode",
       "label": "Varcode",
       "category": "Variant interpretation",
       "tagline": "Interpret genomic variants",
-      "input": "Variants and transcript annotations",
+      "input": "Variants, transcript annotations, and ORF models",
       "output": "Predicted consequences and mutant proteins",
-      "summary": "Predicts how variants affect genes, transcripts, and protein sequence.",
+      "summary": "Predicts how variants affect genes, transcripts, canonical and noncanonical ORFs, and protein sequences.",
       "boundary": "Proposes transcript and protein consequences; RNA evidence is handled by Isovar.",
       "repository": "https://github.com/openvax/varcode",
       "dependencies": [
+        "datacache",
         "pyensembl",
-        "gtfparse",
-        "serializable",
-        "sercol"
+        "orfdata",
+        "serializable"
       ]
     },
     {
@@ -78,14 +105,16 @@
       "category": "Variant interpretation",
       "tagline": "Reconstruct RNA-supported proteins",
       "input": "Variant calls and aligned tumor RNA reads",
-      "output": "RNA-supported mutant protein sequences",
-      "summary": "Reconstructs and translates mutant RNA sequences around variants.",
+      "output": "RNA-supported mutant protein sequences and unified RNA candidate sets",
+      "summary": "Reconstructs and translates mutant RNA sequences around variants, noncanonical ORFs, structural variants, and fusions.",
       "boundary": "Uses observed reads to establish sequence evidence rather than filling gaps from a reference.",
       "repository": "https://github.com/openvax/isovar",
       "dependencies": [
+        "datacache",
         "pyensembl",
         "varcode",
-        "osteosarc"
+        "orfdata",
+        "oncoref"
       ]
     },
     {
@@ -111,6 +140,7 @@
       "boundary": "Provides sequence resources; it is not itself a peptide-binding predictor.",
       "repository": "https://github.com/pirl-unc/mhcseqs",
       "dependencies": [
+        "datacache",
         "mhcgnomes"
       ]
     },
@@ -139,8 +169,8 @@
       "boundary": "Standardizes access and results across predictors, including MHCflurry and external tools.",
       "repository": "https://github.com/openvax/mhctools",
       "dependencies": [
-        "pyensembl",
-        "sercol",
+        "datacache",
+        "serializable",
         "mhcflurry",
         "mhcgnomes"
       ]
@@ -150,17 +180,23 @@
       "label": "Topiary",
       "category": "Selection and reporting",
       "tagline": "Filter and prioritize peptides",
-      "input": "Antigen sequences or variants and prediction settings",
+      "input": "Antigen sequences, variants, fusions, or Isovar outputs and prediction settings",
       "output": "Filtered and ranked peptide candidates",
-      "summary": "Combines peptide prediction with composable filtering and ranking.",
+      "summary": "Combines peptide prediction with composable filtering, fusion ingestion, and ranking.",
       "boundary": "Supports multiple antigen sources; Vaxrank adds the personalized candidate-ranking workflow.",
       "repository": "https://github.com/openvax/topiary",
       "dependencies": [
         "mhctools",
+        "isovar",
+        "pirlygenes",
+        "oncoref",
+        "orfdata",
         "varcode",
+        "serializable",
         "gtfparse",
         "mhcgnomes",
         "pyensembl",
+        "datacache",
         "osteosarc"
       ]
     },
@@ -169,22 +205,24 @@
       "label": "Vaxrank",
       "category": "Selection and reporting",
       "tagline": "Rank vaccine candidates",
-      "input": "Variants, RNA evidence, HLA type, or imported candidate evidence",
-      "output": "Ranked vaccine candidates and reports",
-      "summary": "Brings variant interpretation, peptide evidence, and prediction together for neoantigen ranking.",
+      "input": "Variants, RNA evidence, HLA type, clonality/purity, or imported fusion/candidate manifests",
+      "output": "Ranked vaccine candidates, epitope tables, and tumor board dossiers",
+      "summary": "Brings variant interpretation, RNA peptide evidence, mass-spectrometry context, and MHC prediction together for neoantigen ranking.",
       "boundary": "Coordinates a candidate-ranking workflow using specialized libraries underneath it.",
       "repository": "https://github.com/openvax/vaxrank",
       "dependencies": [
         "datacache",
         "osteosarc",
+        "hitlist",
         "pyensembl",
         "varcode",
         "isovar",
         "mhcgnomes",
         "mhctools",
         "topiary",
-        "serializable",
-        "oncoref"
+        "oncoref",
+        "orfdata",
+        "serializable"
       ]
     },
     {
@@ -258,12 +296,30 @@
       "tagline": "Select curated gene panels",
       "input": "Gene identities, curated sets, and reference expression",
       "output": "Gene panels, gene families, and expression resources",
-      "summary": "Provides curated cancer gene sets and reference expression resources.",
-      "boundary": "Owns purpose-specific gene selections, with shared reference mechanics delegated to Oncoref.",
+      "summary": "Provides curated cancer gene sets, tumor lineage analysis, and reference expression resources.",
+      "boundary": "Owns purpose-specific gene selections and lineage QC, with shared reference mechanics delegated to Oncoref.",
       "repository": "https://github.com/pirl-unc/pirlygenes",
       "dependencies": [
+        "datacache",
         "oncoref",
         "pyensembl"
+      ]
+    },
+    {
+      "id": "hitlist",
+      "label": "Hitlist",
+      "category": "Reference data and evidence",
+      "tagline": "Query curated MHC ligand mass spec",
+      "input": "Peptides, genes, alleles, and curated IEDB/CEDAR ligand stores",
+      "output": "Normalized MHC mass-spectrometry evidence tables",
+      "summary": "Curates and indexes immunopeptidomics mass-spectrometry evidence for MHC ligands across public cohorts.",
+      "boundary": "Owns curated ligand evidence storage; Vaxrank queries it during candidate annotation and ranking.",
+      "repository": "https://github.com/pirl-unc/hitlist",
+      "dependencies": [
+        "datacache",
+        "orfdata",
+        "pyensembl",
+        "mhcgnomes"
       ]
     }
   ]

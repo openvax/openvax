@@ -1214,3 +1214,113 @@ def test_status_live_console_and_schedule_report_dossier_delegators(monkeypatch,
     guide_plain = render_welcome_guide(color=False)
     for subcmd in ("openvax status", "openvax estimate", "openvax schedule", "openvax report", "openvax dossier"):
         assert subcmd in guide_plain
+
+
+def test_render_route_plan_uses_runplz_badge_for_submitted_manifest_workflow():
+    dec = route_request(
+        OpenVaxRequest(
+            sample="PT_SUBMIT",
+            manifest="patient.yaml",
+            submit_workflow=True,
+            backend="gcp",
+            output_dir="/tmp/pt_submit",
+        )
+    )
+    rendered = render_route_plan(dec, color=False)
+    submit_line = next(line for line in rendered.splitlines() if "Submit the generated workflow" in line)
+    assert "[RUNPLZ]" in submit_line
+    assert "[VAXRANK]" not in submit_line
+    assert any("[MAGNETAR]" in line and "Compile multi-modality DAG" in line for line in rendered.splitlines())
+    assert any("[VAXRANK]" in line and "Vaxrank ranking" in line for line in rendered.splitlines())
+
+
+def test_direct_route_rejects_nonlocal_backend_and_magnetar_run_validates_purity_and_fusions(tmp_path):
+    # Path 1 rejects non-local --backend unless --skip-ngs is explicit.
+    with pytest.raises(ValueError, match="--backend"):
+        route_request(
+            OpenVaxRequest(
+                vcfs=("somatic.vcf.gz",),
+                rna_bam="tumor.rna.bam",
+                mhc_alleles=("HLA-A*02:01",),
+                backend="slurm",
+            )
+        )
+    dec_local = route_request(
+        OpenVaxRequest(
+            vcfs=("somatic.vcf.gz",),
+            rna_bam="tumor.rna.bam",
+            mhc_alleles=("HLA-A*02:01",),
+            backend="local",
+        )
+    )
+    assert dec_local.path_id == PATH_DIRECT
+
+    # Paths 2 & 3 reject combining --purity-evidence with --tumor-purity.
+    for base_kwargs in (
+        {"vcfs": ("somatic.vcf.gz",), "tumor_dna_bam": "tumor.bam"},
+        {"tumor_dna_fastq_1": "t_R1.fq.gz", "rna_fastq_1": "r_R1.fq.gz"},
+    ):
+        with pytest.raises(ValueError, match="--purity-evidence and --tumor-purity"):
+            route_request(
+                OpenVaxRequest(
+                    **base_kwargs,
+                    purity_evidence="purity.json",
+                    tumor_purity=0.55,
+                )
+            )
+
+    # Paths 2 & 3 preflight-validate existing local --fusions files.
+    arriba_file = tmp_path / "arriba.fusions.tsv"
+    arriba_file.write_text(ARRIBA_FUSION_TSV, encoding="utf-8")
+    pbfusion_file = tmp_path / "kinnex.pbfusion.bedpe"
+    pbfusion_file.write_text(PBFUSION_BREAKPOINT_TSV, encoding="utf-8")
+    star_plain = tmp_path / "star-fusion.predictions.tsv"
+    star_plain.write_text(STAR_FUSION_UNTRANSLATED_TSV, encoding="utf-8")
+
+    for base_kwargs in (
+        {"vcfs": ("somatic.vcf.gz",), "tumor_dna_bam": "tumor.bam"},
+        {"tumor_dna_fastq_1": "t_R1.fq.gz", "rna_fastq_1": "r_R1.fq.gz"},
+    ):
+        dec_ok = route_request(OpenVaxRequest(**base_kwargs, fusions=(str(arriba_file),)))
+        assert str(arriba_file) in dec_ok.commands[0]
+        with pytest.raises(ValueError, match="pbfusion"):
+            route_request(OpenVaxRequest(**base_kwargs, fusions=(str(pbfusion_file),)))
+        with pytest.raises(ValueError, match="FUSION_TRANSL"):
+            route_request(OpenVaxRequest(**base_kwargs, fusions=(str(star_plain),)))
+
+
+def test_validate_direct_fusion_file_handles_long_comments_and_strict_isovar_json(tmp_path):
+    import gzip
+
+    long_comments = "".join(f"##meta_header_{i:03d}={'x' * 80}\n" for i in range(80))
+    assert len(long_comments) > 6000
+    long_arriba = tmp_path / "long_header.arriba.tsv"
+    long_arriba.write_text(long_comments + ARRIBA_FUSION_TSV, encoding="utf-8")
+    long_arriba_gz = tmp_path / "long_header.arriba.tsv.gz"
+    with gzip.open(long_arriba_gz, "wt", encoding="utf-8") as fh:
+        fh.write(long_comments + ARRIBA_FUSION_TSV)
+
+    assert validate_direct_fusion_file(long_arriba) == "arriba"
+    assert validate_direct_fusion_file(long_arriba_gz) == "arriba"
+
+    # Valid Isovar JSON formats: per-family schema, RNACandidateSet, and list of Isovar records.
+    for idx, payload in enumerate((
+        {"schema": "isovar.fusion_rna.v3", "fusions": []},
+        {"sample_id": "PT1", "source": "isovar", "candidates": [], "evidence_sets": {}},
+        [{"schema": "isovar.fusion_rna.v3", "fusions": []}],
+    )):
+        p = tmp_path / f"valid_isovar_{idx}.json"
+        p.write_text(json.dumps(payload), encoding="utf-8")
+        assert validate_direct_fusion_file(p) == "isovar"
+
+    # Non-Isovar JSON payloads are rejected instead of being misclassified as Isovar fusion JSON.
+    for idx, payload in enumerate((
+        {"patient": "PT1"},
+        {"schema": "vaxrank.input_manifest.v1", "inputs": []},
+        [],
+        [{"foo": "bar"}],
+    )):
+        p = tmp_path / f"invalid_isovar_{idx}.json"
+        p.write_text(json.dumps(payload), encoding="utf-8")
+        with pytest.raises(ValueError, match="Isovar fusion JSON"):
+            validate_direct_fusion_file(p)

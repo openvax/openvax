@@ -98,7 +98,7 @@ retrying with different flags.
 
 The [optional extras](../pyproject.toml) declare the install requirements.
 Use `python -m pip install -e '.[vaxrank]'` for direct ranking (Vaxrank
-3.131.0 or later and MHCflurry). The `ngs` extra adds Magnetar 0.1.0 or
+3.140.1 or later and MHCflurry). The `ngs` extra adds Magnetar 0.2.0 or
 later. The `all` extra combines both. Magnetar manages its own optional
 backends and external tools.
 

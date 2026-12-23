@@ -38,7 +38,7 @@
       <div class="wrap">
         <div class="section-heading"><div><h2>Variant-to-candidate workflow</h2><p>A representative variant-to-candidate workflow. The stages show information flow rather than Python dependency declarations.</p></div><span class="small-note">Reference data and MHC identity support the whole analysis.</span></div>
         <ol class="workflow">
-          <li><span class="step">1</span><h3>Reference annotations</h3><p>Load annotation features and query genes, transcripts, and sequences.</p><div><a data-select="gtfparse" href="https://github.com/openvax/gtfparse">gtfparse</a><a data-select="pyensembl" href="https://github.com/openvax/pyensembl">pyensembl</a></div></li>
+          <li><span class="step">1</span><h3>Reference annotations</h3><p>Load annotation features and query genes, transcripts, and noncanonical ORFs.</p><div><a data-select="gtfparse" href="https://github.com/openvax/gtfparse">gtfparse</a><a data-select="pyensembl" href="https://github.com/openvax/pyensembl">pyensembl</a><a data-select="orfdata" href="https://github.com/openvax/orfdata">orfdata</a></div></li>
           <li><span class="step">2</span><h3>Variant consequences</h3><p>Predict transcript consequences and the protein changes they imply.</p><div><a data-select="varcode" href="https://github.com/openvax/varcode">varcode</a></div></li>
           <li><span class="step">3</span><h3>RNA-supported proteins</h3><p>Reconstruct mutant protein sequences supported by observed reads.</p><div><a data-select="isovar" href="https://github.com/openvax/isovar">isovar</a></div></li>
           <li><span class="step">4</span><h3>Peptide evaluation</h3><p>Run predictors, then filter and prioritize candidate peptides.</p><div><a data-select="mhctools" href="https://github.com/openvax/mhctools">mhctools</a><a data-select="topiary" href="https://github.com/openvax/topiary">topiary</a></div></li>
@@ -49,18 +49,20 @@
     </section>
 
     <section id="packages" class="atlas-section wrap">
-      <div class="section-heading"><div><h2>Packages and dependencies</h2><p>Select a package to inspect its inputs, outputs, direct dependencies, and consumers.</p></div><a class="text-link" href="https://github.com/openvax/openvax/blob/main/docs/inventory.md">View the source inventory</a></div>
+      <div class="section-heading"><div><h2>Packages and dependencies</h2><p>Select a package to inspect its inputs, outputs, direct dependencies, and consumers.</p></div><a class="text-link" href="../">Read the OpenVax CLI guide</a></div>
       <div class="atlas-tools"><label for="package-search">Find a package or task<input id="package-search" type="search" placeholder="Try RNA, alleles, or caching" autocomplete="off" disabled></label><div class="legend" aria-label="Relationship legend"><span><i class="selected-key"></i>Selected</span><span><i class="dependency-key"></i>Depends on</span><span><i class="consumer-key"></i>Used by</span></div></div>
       <div class="atlas-layout">
         <div><p id="search-status" class="small-note" role="status">Loading the package map…</p><div id="package-map" class="package-map"></div><div id="empty-search" hidden><p>No packages match that search.</p><button id="clear-search" class="button secondary">Clear search</button></div></div>
-        <aside id="package-detail" class="package-detail" aria-labelledby="detail-name" aria-live="polite" aria-atomic="true"><p class="detail-category">Selection and reporting</p><h3 id="detail-name">Vaxrank</h3><p>Brings variant interpretation, peptide evidence, and prediction together for neoantigen ranking.</p><a href="https://github.com/openvax/vaxrank">Read the Vaxrank documentation</a></aside>
+        <aside id="package-detail" class="package-detail" aria-labelledby="detail-name" aria-live="polite" aria-atomic="true"><p class="detail-category">Selection and reporting</p><h3 id="detail-name">Vaxrank</h3><p>Brings variant interpretation, RNA peptide evidence, mass-spectrometry context, and MHC prediction together for neoantigen ranking.</p><a href="https://github.com/openvax/vaxrank">Read the Vaxrank documentation</a></aside>
       </div>
-      <p class="snapshot-note">The map shows required runtime dependencies among these packages. It excludes optional tools, including the commands that the <a href="../">OpenVax CLI</a> can run. The library snapshot is from October 7, 2026. We added Magnetar and the CLI on December 18, 2026.</p>
+      <p class="snapshot-note">The map shows required runtime dependencies among these packages as of December 23, 2026. It excludes optional extras and CLI tools invoked as subprocesses by <a href="../">OpenVax CLI</a> or <a href="https://github.com/openvax/magnetar">Magnetar</a>.</p>
       <details class="source-directory"><summary>Browse all package repositories</summary><ul id="repository-directory">
         <li><a href="https://github.com/openvax/magnetar">Magnetar</a> — sequencing workflows and variant calling (<a href="https://github.com/openvax/magnetar/blob/main/docs/index.md">User guide</a>)</li>
         <li><a href="https://github.com/openvax/openvax">OpenVax CLI</a> — optional wrapper for Magnetar and Vaxrank (<a href="../">CLI guide</a>)</li>
+        <li><a href="https://github.com/pirl-unc/runplz">runplz</a> — containerized remote execution across Docker, Slurm, Modal, GCP, Brev, AWS, SSH, and Colab</li>
         <li><a href="https://github.com/openvax/gtfparse">GTFparse</a> — GTF annotation parsing</li>
         <li><a href="https://github.com/openvax/pyensembl">PyEnsembl</a> — reference genes and sequences</li>
+        <li><a href="https://github.com/openvax/orfdata">ORFdata</a> — curated noncanonical ORF proteomes and translation evidence</li>
         <li><a href="https://github.com/openvax/varcode">Varcode</a> — variant consequences</li>
         <li><a href="https://github.com/openvax/isovar">Isovar</a> — RNA-supported mutant proteins</li>
         <li><a href="https://github.com/pirl-unc/mhcgnomes">MHCgnomes</a> — MHC allele identity</li>
@@ -74,27 +76,27 @@
         <li><a href="https://github.com/openvax/sercol">Sercol</a> — collection helpers</li>
         <li><a href="https://github.com/iskandr/osteosarc">Osteosarc</a> — research data and read fixtures</li>
         <li><a href="https://github.com/pirl-unc/oncoref">Oncoref</a> — cancer reference facts</li>
-        <li><a href="https://github.com/pirl-unc/pirlygenes">PirlyGenes</a> — curated gene panels</li>
+        <li><a href="https://github.com/pirl-unc/pirlygenes">PirlyGenes</a> — curated gene panels and lineage QC</li>
+        <li><a href="https://github.com/pirl-unc/hitlist">Hitlist</a> — curated MHC ligand mass-spectrometry evidence</li>
       </ul></details>
       <noscript><p>The repository directory above works without JavaScript. Enable JavaScript to search packages and highlight their relationships.</p></noscript>
     </section>
 
     <section id="install" class="distribution-section"><div class="wrap">
-      <div class="section-heading"><div><h2>Installation and distribution</h2><p>Individual packages are available upstream. A versioned metapackage and container image are planned for tested combinations of packages.</p></div></div>
+      <div class="section-heading"><div><h2>Installation and distribution</h2><p>Each library is maintained and versioned in its own repository on Python 3.11+. Install only what your workflow needs, or combine Magnetar and Vaxrank through the optional CLI.</p></div></div>
       <div class="distribution-grid">
-        <article><span class="availability available">Available upstream</span><h3>Individual PyPI packages</h3><p>Install just the package you need, with its declared dependencies. Its imports, CLI, and version remain independent.</p><code>pip install varcode</code><a href="https://pypi.org/project/varcode/">See Varcode on PyPI</a></article>
-        <article><span class="availability planned">Planned</span><h3>Python metapackage</h3><p>A proposed metapackage would install a tested combination of libraries. The current <code>openvax</code> command only wraps the tools you install.</p><a href="../#install">Install the OpenVax CLI</a></article>
-        <article><span class="availability planned">Planned</span><h3>Container image</h3><p>A <strong>Docker image</strong> will add locked Python dependencies and required system libraries. Use an image digest for a reproducible runtime.</p><code>ghcr.io/openvax/openvax2</code><small>Model bundles, references, and user data stay explicit inputs.</small></article>
+        <article><span class="availability available">Available on PyPI</span><h3>Individual libraries</h3><p>Install a library directly with its declared runtime dependencies. Imports, CLIs, and release cycles stay independent.</p><code>pip install vaxrank mhcflurry</code><a href="https://pypi.org/project/vaxrank/">See Vaxrank on PyPI</a></article>
+        <article><span class="availability available">Optional front door</span><h3>OpenVax CLI</h3><p>Zero-dependency router that previews commands, runs Vaxrank directly when inputs are ready, or delegates sequencing prep to Magnetar.</p><a href="../#install">Install the OpenVax CLI</a></article>
+        <article><span class="availability available">Multi-container NGS</span><h3>Magnetar + runplz</h3><p>Compiles multi-modality patient manifests into pinned container stages running on Slurm, Modal, GCP, Brev, AWS, SSH, or Colab.</p><a href="https://github.com/openvax/magnetar/blob/main/docs/index.md">Read Magnetar docs</a></article>
       </div>
-      <a class="text-link" href="https://github.com/openvax/openvax/blob/main/docs/distribution.md">Read the distribution design</a>
     </div></section>
 
     <section id="development" class="development-section wrap">
-      <div><h2>Package development and releases</h2><p>One PR can update a producer and its consumers. Each package keeps its own tests, public API, dependency metadata, and version.</p><p>The release planner selects a package only when its version increases. A documentation change or another package’s release does not republish unchanged libraries.</p><a class="button secondary" href="https://github.com/openvax/openvax/blob/main/CONTRIBUTING.md">Development guide</a></div>
-      <div class="release-example"><p class="example-label">Example release selection</p><div><span>varcode</span><span>Version increased</span><strong>Release</strong></div><div><span>isovar</span><span>Consumer adapted</span><strong>Release after its bump</strong></div><div><span>gtfparse</span><span>Version unchanged</span><strong class="unchanged">Skip</strong></div><p>Update the metapackage separately when the new combination is tested. An OS-only fix can produce a new image revision without new Python releases.</p></div>
+      <div><h2>Independent package development</h2><p>Each package keeps its own repository, tests, public API, dependency bounds, and PyPI releases. Cross-package changes ship bottom-up from foundational libraries to downstream consumers.</p><p>The OpenVax CLI itself stays stdlib-only and checks downstream parser and validator contracts without coupling to heavy runtime installs.</p><a class="button secondary" href="https://github.com/openvax/openvax/blob/main/CONTRIBUTING.md">Contributing guide</a></div>
+      <div class="release-example"><p class="example-label">Bottom-up release order</p><div><span>datacache / mhcgnomes</span><span>Shared foundations</span><strong>Release first</strong></div><div><span>pyensembl / orfdata / varcode</span><span>Annotation &amp; variants</span><strong>Next layer</strong></div><div><span>isovar / mhctools / topiary / vaxrank</span><span>RNA &amp; ranking</span><strong>Downstream</strong></div><p>Reference datasets and model bundles are versioned separately and fetched on demand via DataCache.</p></div>
     </section>
 
-    <section class="next-section wrap"><div><h2>Migration status</h2><p>Package PRs finish in their current repositories first. The migration plan covers package imports, publishing and combined artifacts.</p></div><a class="button primary" href="https://github.com/openvax/openvax/blob/main/docs/migration-plan.md">Migration plan</a></section>
+    <section class="next-section wrap"><div><h2>Cloud genomics reading guide</h2><p>Explore run identifiers, durable vs. scratch storage layouts, call caching, capacity scheduling, and cost estimation for cohort workflows.</p></div><a class="button primary" href="../cloud-genomics/">Cloud genomics guide</a></section>
   </main>
   <footer class="site-footer wrap"><span>OpenVax · Package atlas</span><div><a href="https://github.com/openvax/openvax">Source on GitHub</a><a href="https://github.com/openvax/openvax/blob/main/LICENSE">Apache 2.0</a><a href="https://github.com/openvax/openvax/issues">Suggest a correction</a></div></footer>
 </body>
