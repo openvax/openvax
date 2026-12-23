@@ -362,3 +362,113 @@ def test_cli_check_explain_direct_execution_and_ngs_passthrough(tmp_path, monkey
     rc_pass = cli_main(["--no-color", "ngs", "tools", "--json"])
     assert rc_pass == 0
     assert json.loads(mag_log.read_text(encoding="utf-8")) == ["tools", "--json"]
+
+
+def test_path1_forwards_genome_fasta_repeatable_clonality_loh_workers_and_duplicates(tmp_path, capsys):
+    rc = cli_main([
+        "--no-color",
+        "explain",
+        "--sample", "COLO829",
+        "--genome-build", "GRCh37",
+        "--reference-fasta", "hg19.fa",
+        "--vcf", "somatic.vcf.gz",
+        "--rna-bam", "rna.bam",
+        "--gene-expression", "expression.tsv",
+        "--mhc-alleles", "HLA-A*01:01,HLA-B*08:01",
+        "--mhc-loh-alleles", "HLA-B*08:01,HLA-C*07:06",
+        "--clonality-input", "t1.clonality.tsv",
+        "--clonality-input", "t2.clonality.tsv",
+        "--num-workers", "16",
+        "--duplicate-candidates", "best",
+        "--output", str(tmp_path / "out"),
+        "--json",
+    ])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["path_id"] == PATH_DIRECT
+    cmd = payload["commands"][0]
+    assert cmd[cmd.index("--genome") + 1] == "GRCh37"
+    assert cmd[cmd.index("--genome-fasta") + 1] == "hg19.fa"
+    assert cmd[cmd.index("--mhc-loh-alleles") + 1] == "HLA-B*08:01,HLA-C*07:06"
+    assert cmd[cmd.index("--num-workers") + 1] == "16"
+    assert cmd[cmd.index("--duplicate-candidates") + 1] == "best"
+    clonality_vals = [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--clonality-input"]
+    assert clonality_vals == ["t1.clonality.tsv", "t2.clonality.tsv"]
+
+
+def test_path2_multi_input_warning_and_path4_magnetar_v02_flags():
+    # Path 2 warns loudly when multiple VCFs exceed magnetar run's single --existing-vcf slot.
+    dec_hyb = route_request(
+        OpenVaxRequest(
+            sample="PT_MULTI",
+            vcfs=("snv.vcf.gz", "indel.vcf.gz"),
+            tumor_dna_bam="tumor.bam",
+            mhc_loh_alleles=("HLA-B*08:01",),
+            num_workers=8,
+            duplicate_candidates="best",
+        )
+    )
+    assert dec_hyb.path_id == PATH_HYBRID
+    assert any("Multiple --vcf inputs (2)" in w for w in dec_hyb.warnings)
+    cmd_hyb = dec_hyb.commands[0]
+    assert "--duplicate-candidates" in cmd_hyb and "best" in cmd_hyb
+    assert "--mhc-loh-alleles" in cmd_hyb and "HLA-B*08:01" in cmd_hyb
+    assert "--num-workers" in cmd_hyb and "8" in cmd_hyb
+
+    # Path 4 forwards --force-gpu, --force-cpu, --personal-normal-refine, --pangenome-gfa.
+    dec_mm = route_request(
+        OpenVaxRequest(
+            sample="PT_V02",
+            manifest="patient.yaml",
+            use_gpu=True,
+            force_gpu=("star_*",),
+            force_cpu=("align_ont_*",),
+            personal_normal_refine=True,
+            pangenome_gfa="hprc.gfa.gz",
+            output_dir="/tmp/pt_v02",
+        )
+    )
+    assert dec_mm.path_id == PATH_MULTIMODAL
+    cmd_mm = dec_mm.commands[0]
+    assert cmd_mm[cmd_mm.index("--force-gpu") + 1] == "star_*"
+    assert cmd_mm[cmd_mm.index("--force-cpu") + 1] == "align_ont_*"
+    assert "--personal-normal-refine" in cmd_mm
+    assert cmd_mm[cmd_mm.index("--pangenome-gfa") + 1] == "hprc.gfa.gz"
+
+
+def test_status_live_console_and_schedule_report_dossier_delegators(monkeypatch, capsys):
+    calls: list[list[str]] = []
+    monkeypatch.setattr("shutil.which", lambda exe: exe)
+
+    def _run(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(subprocess, "run", _run)
+    assert cli_main([
+        "status", "run_dir", "--serve", "--host", "0.0.0.0", "--port", "9000",
+        "--publish-uri", "gs://b/console", "--stage", "rank_unified",
+    ]) == 0
+    assert cli_main(["schedule", "patient.yaml", "--target-minutes", "60", "--json"]) == 0
+    assert cli_main(["report", "run_dir", "--format", "md"]) == 0
+    assert cli_main(["--no-color", "dossier", "--patient", "COLO829", "-o", "out_dir"]) == 0
+    assert cli_main(["ngs", "--version"]) == 0
+    assert calls == [
+        [
+            "magnetar", "status", "run_dir", "--serve",
+            "--host", "0.0.0.0", "--port", "9000",
+            "--publish-uri", "gs://b/console", "--stage", "rank_unified",
+        ],
+        ["magnetar", "schedule", "patient.yaml", "--target-minutes", "60", "--json"],
+        ["magnetar", "report", "run_dir", "--format", "md"],
+        ["magnetar", "dossier", "--patient", "COLO829", "-o", "out_dir"],
+        ["magnetar", "--version"],
+    ]
+
+    # Verify updated check & guide surface modern ecosystem components and commands.
+    assert cli_main(["--no-color", "check", "--json"]) == 0
+    tools = {t["name"] for t in json.loads(capsys.readouterr().out)["tools"]}
+    assert {"topiary", "pirlygenes", "parakeet", "vaxrank", "magnetar"} <= tools
+    guide_plain = render_welcome_guide(color=False)
+    for subcmd in ("openvax status", "openvax estimate", "openvax schedule", "openvax report", "openvax dossier"):
+        assert subcmd in guide_plain

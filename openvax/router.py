@@ -71,7 +71,7 @@ OPENVAX_PATHS: tuple[PathDescription, ...] = (
         badge="PARTIAL NGS PREP",
         tone="cyan",
         starts_with="Somatic VCF(s) already called, PLUS raw RNA FASTQs or remote DNA BAM/CRAM needing HLA/LOH/TPM",
-        runs="magnetar lightweight prep (LILAC + MHC-BAF + T1K + piscem Rust TPM) -> vaxrank",
+        runs="magnetar lightweight prep (Parakeet CN/LOH/HLA + LILAC/T1K + piscem/oarfish/spearfish TPM) -> vaxrank",
         skips="Full DNA alignment and somatic SNV/indel calling (reuses your existing VCFs)",
         typical_time="~15-45 min on CPU (slices MHC from remote S3/GCS BAM/CRAM without full download)",
         example_cmd="openvax run --vcf somatic.vcf.gz --tumor-dna-bam s3://bucket/t.cram --rna-fastq-1 r1.fq.gz -o ./out",
@@ -83,9 +83,9 @@ OPENVAX_PATHS: tuple[PathDescription, ...] = (
         badge="HEAVY NGS VIA MAGNETAR",
         tone="magenta",
         starts_with="Raw Tumor/Normal DNA + Tumor RNA FASTQs (Illumina, ONT, or PacBio HiFi) or clinical PDF (BostonGene/Tempus)",
-        runs="magnetar on runplz (align, SNV/indel, SV, germline, STAR+Arriba, PURPLE/LILAC, piscem/oarfish) -> vaxrank",
+        runs="magnetar on runplz (GPU Parabricks / minimap2, DeepSomatic/Severus, STAR+Arriba, Parakeet CN/LOH/HLA/clonality, Sample Dossier) -> vaxrank",
         skips="Nothing — runs full end-to-end NGS preparation and hands assembled outputs straight to vaxrank",
-        typical_time="Minutes (GPU Modal/GCP) to hours (CPU Slurm/HPC) depending on depth",
+        typical_time="<1 hr on GPU cloud (GCP/Modal) to hours on CPU Slurm/HPC depending on depth",
         example_cmd="openvax run --intake delivery.pdf --backend slurm --gpu -o gs://bucket/patient1",
     ),
     PathDescription(
@@ -120,16 +120,20 @@ class OpenVaxRequest:
     germline_vcf: str | None = None
     rna_bam: str | None = None
     mhc_alleles: tuple[str, ...] = field(default_factory=tuple)
+    mhc_loh_alleles: tuple[str, ...] = field(default_factory=tuple)
     mhc_allele_status: str | None = None
     mhc_predictor: str | None = None
     fusions: tuple[str, ...] = field(default_factory=tuple)
     gene_expression: str | None = None
     cn_segments: str | None = None
     clonality_input: str | None = None
+    clonality_inputs: tuple[str, ...] = field(default_factory=tuple)
     purity_evidence: str | None = None
     tumor_purity: float | None = None
     cancer_type: str | None = None
     reference_fallback: str | None = None
+    num_workers: int | None = None
+    duplicate_candidates: str | None = None
     vaxrank_extra_args: tuple[str, ...] = field(default_factory=tuple)
 
     # Raw NGS / Magnetar inputs (Paths 2-4)
@@ -154,7 +158,11 @@ class OpenVaxRequest:
     long_reads: bool = False
     use_gpu: bool = False
     gpu_type: str | None = None
+    force_gpu: tuple[str, ...] = field(default_factory=tuple)
+    force_cpu: tuple[str, ...] = field(default_factory=tuple)
     hifiasm_minisv: bool = False
+    personal_normal_refine: bool = False
+    pangenome_gfa: str | None = None
     backend: str | None = None
     ngs_preset: str = "auto"
     ngs_tools: str | None = None
@@ -181,6 +189,22 @@ class OpenVaxRequest:
             raise ValueError("--run-name requires a description.")
         if self.tumor_purity is not None and not (0.0 <= float(self.tumor_purity) <= 1.0):
             raise ValueError(f"tumor_purity must be in [0.0, 1.0]; got {self.tumor_purity!r}")
+        if self.num_workers is not None and (type(self.num_workers) is not int or self.num_workers < 1):
+            raise ValueError(f"num_workers must be a positive integer; got {self.num_workers!r}")
+        if self.duplicate_candidates is not None and self.duplicate_candidates not in ("error", "best", "worst"):
+            raise ValueError(
+                f"duplicate_candidates must be 'error', 'best', or 'worst'; got {self.duplicate_candidates!r}"
+            )
+        merged_clonality: list[str] = []
+        if self.clonality_input:
+            merged_clonality.append(self.clonality_input)
+        for item in self.clonality_inputs:
+            if item and item not in merged_clonality:
+                merged_clonality.append(item)
+        if merged_clonality:
+            object.__setattr__(self, "clonality_inputs", tuple(merged_clonality))
+            if self.clonality_input is None:
+                object.__setattr__(self, "clonality_input", merged_clonality[0])
 
     @property
     def has_raw_ngs_inputs(self) -> bool:
@@ -268,12 +292,18 @@ def build_vaxrank_argv(req: OpenVaxRequest, *, vaxrank_bin: str = "vaxrank") -> 
         argv.extend(["--vcf", vcf])
     if req.germline_vcf:
         argv.extend(["--germline-vcf", req.germline_vcf])
+    if req.genome_build:
+        argv.extend(["--genome", req.genome_build])
+    if req.reference_fasta:
+        argv.extend(["--genome-fasta", req.reference_fasta])
     if req.rna_bam:
         argv.extend(["--bam", req.rna_bam])
     for fpath in req.fusions:
         argv.extend(["--fusions", fpath])
     if req.mhc_alleles:
         argv.extend(["--mhc-alleles", ",".join(req.mhc_alleles)])
+    if req.mhc_loh_alleles:
+        argv.extend(["--mhc-loh-alleles", ",".join(req.mhc_loh_alleles)])
     if req.mhc_allele_status:
         argv.extend(["--mhc-allele-status", req.mhc_allele_status])
     if req.mhc_predictor:
@@ -288,14 +318,18 @@ def build_vaxrank_argv(req: OpenVaxRequest, *, vaxrank_bin: str = "vaxrank") -> 
         argv.extend(["--reference-fallback", "always"])
     if req.cn_segments:
         argv.extend(["--cn-segments", req.cn_segments])
-    if req.clonality_input:
-        argv.extend(["--clonality-input", req.clonality_input])
+    for cpath in req.clonality_inputs:
+        argv.extend(["--clonality-input", cpath])
     if req.purity_evidence:
         argv.extend(["--purity-evidence", req.purity_evidence])
     elif req.tumor_purity is not None:
         argv.extend(["--tumor-purity", f"{req.tumor_purity:.4f}"])
     if req.cancer_type:
         argv.extend(["--cancer-type", req.cancer_type])
+    if req.num_workers is not None:
+        argv.extend(["--num-workers", str(req.num_workers)])
+    if req.duplicate_candidates:
+        argv.extend(["--duplicate-candidates", req.duplicate_candidates])
     argv.extend([
         "--output-dir", str(out / "vaxrank"),
         "--output-isovar-csv", str(out / "isovar" / f"{req.sample}.isovar.csv"),
@@ -377,9 +411,32 @@ def _build_magnetar_run_argv(
         argv.append("--gpu")
     if req.gpu_type:
         argv.extend(["--gpu-type", req.gpu_type])
+    if req.mhc_loh_alleles:
+        argv.extend(["--vaxrank-arg", "--mhc-loh-alleles", "--vaxrank-arg", ",".join(req.mhc_loh_alleles)])
+    if req.num_workers is not None:
+        argv.extend(["--vaxrank-arg", "--num-workers", "--vaxrank-arg", str(req.num_workers)])
+    if req.duplicate_candidates:
+        argv.extend(["--vaxrank-arg", "--duplicate-candidates", "--vaxrank-arg", req.duplicate_candidates])
     for extra in req.vaxrank_extra_args:
         argv.extend(["--vaxrank-arg", extra])
     return tuple(argv)
+
+
+def _multi_input_warnings(req: OpenVaxRequest) -> list[str]:
+    """Warn loudly when repeatable Path 1 flags exceed magnetar run's single-file --existing-* slots."""
+    out: list[str] = []
+    for flag, items in (
+        ("--vcf", req.vcfs),
+        ("--sv-vcf", req.sv_vcfs),
+        ("--fusions", req.fusions),
+        ("--clonality-input", req.clonality_inputs),
+    ):
+        if len(items) > 1:
+            out.append(
+                f"Multiple {flag} inputs ({len(items)}) supplied; `magnetar run` accepts one existing file per slot "
+                f"(using {items[0]!r}). Use a multi-modality --manifest or Path 1 (--skip-ngs) to pass all {len(items)}."
+            )
+    return out
 
 
 def _build_magnetar_workflow_argv(req: OpenVaxRequest, *, magnetar_bin: str = "magnetar") -> tuple[str, ...]:
@@ -411,8 +468,16 @@ def _build_magnetar_workflow_argv(req: OpenVaxRequest, *, magnetar_bin: str = "m
         argv.append("--gpu")
     if req.gpu_type:
         argv.extend(["--gpu-model", req.gpu_type])
+    for stage_pat in req.force_gpu:
+        argv.extend(["--force-gpu", stage_pat])
+    for stage_pat in req.force_cpu:
+        argv.extend(["--force-cpu", stage_pat])
     if req.hifiasm_minisv:
         argv.append("--hifiasm-minisv")
+    if req.personal_normal_refine:
+        argv.append("--personal-normal-refine")
+    if req.pangenome_gfa:
+        argv.extend(["--pangenome-gfa", req.pangenome_gfa])
     return tuple(argv)
 
 
@@ -522,6 +587,7 @@ def route_request(
 
     # Path 2: Hybrid prep — user ALREADY has somatic VCFs, just needs MHC/RNA/SV prep via magnetar
     if req.has_ready_variant_inputs and not (req.tumor_dna_fastq_1 or req.normal_dna_fastq_1):
+        warnings.extend(_multi_input_warnings(req))
         eff_preset = "mhc-rna" if req.ngs_preset == "auto" else req.ngs_preset
         mag_cmd = _build_magnetar_run_argv(req, preset_override=eff_preset, magnetar_bin=magnetar_bin)
         steps = (
@@ -556,6 +622,7 @@ def route_request(
         )
 
     # Path 3: Full heavy NGS via magnetar -> vaxrank
+    warnings.extend(_multi_input_warnings(req))
     mag_cmd = _build_magnetar_run_argv(req, magnetar_bin=magnetar_bin)
     mode_tag = "long-read" if req.long_reads else ("GPU" if req.use_gpu else "CPU")
     steps = (
