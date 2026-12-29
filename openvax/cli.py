@@ -23,6 +23,7 @@ import sys
 from collections.abc import Sequence
 
 from .guide import (
+    MAGNETAR_COMMANDS,
     check_environment,
     render_check_report,
     render_route_plan,
@@ -42,37 +43,36 @@ from .version import __version__
 
 def _add_pipeline_input_flags(p: argparse.ArgumentParser) -> None:
     """Attach both ready Vaxrank input flags and optional Magnetar NGS input flags."""
-    p.add_argument("--sample", default="patient", help="Patient / sample identifier (default: %(default)s).")
-    p.add_argument(
+
+    group = p.add_argument_group("Route and output")
+    group.add_argument("--sample", default="patient", help="Patient / sample identifier (default: %(default)s).")
+    group.add_argument(
         "--output",
         "-o",
         default="./openvax_out",
         help="Output directory (local path required for direct Vaxrank and manifest workflow plans; s3:// and gs:// supported on Magnetar run routes).",
     )
-    p.add_argument("--species", default="human", help="Host species (default: %(default)s).")
-    p.add_argument("--genome-build", default="GRCh38", help="Reference genome build (default: %(default)s).")
+    group.add_argument("--skip-ngs", action="store_true", help="Ignore raw sequencing inputs and run Vaxrank directly.")
 
-    # Path 1: Ready Vaxrank / tumor-specific antigen inputs (skip heavy NGS!)
-    g_ready = p.add_argument_group("Ready Vaxrank Inputs (Path 1 — skips heavy NGS completely)")
-    g_ready.add_argument("--vcf", action="append", default=None, metavar="PATH", help="Somatic SNV/indel or SV VCF (repeatable).")
-    g_ready.add_argument("--sv-vcf", action="append", default=None, metavar="PATH", help="Somatic structural variant VCF (repeatable).")
-    g_ready.add_argument("--germline-vcf", default=None, help="Matched normal germline VCF (for Isovar cis-phasing).")
-    g_ready.add_argument("--rna-bam", "--bam", dest="rna_bam", default=None, help="Aligned tumor RNA BAM or CRAM.")
-    g_ready.add_argument(
+    group = p.add_argument_group("Ready inputs and HLA typing")
+    group.add_argument("--vcf", action="append", default=None, metavar="PATH", help="Somatic SNV/indel or SV VCF (repeatable).")
+    group.add_argument("--sv-vcf", action="append", default=None, metavar="PATH", help="Somatic structural variant VCF (repeatable).")
+    group.add_argument("--germline-vcf", default=None, help="Matched normal germline VCF (for Isovar cis-phasing).")
+    group.add_argument("--rna-bam", "--bam", dest="rna_bam", default=None, help="Aligned tumor RNA BAM or CRAM.")
+    group.add_argument(
         "--mhc-alleles",
         action="append",
         default=None,
         help="Patient HLA/MHC alleles (comma-separated or repeatable, e.g. HLA-A*02:01,HLA-B*07:02).",
     )
-    g_ready.add_argument(
+    group.add_argument(
         "--mhc-loh-alleles",
         action="append",
         default=None,
         help="HLA/MHC alleles lost via tumor LOH (comma-separated or repeatable).",
     )
-    g_ready.add_argument("--mhc-allele-status", default=None, help="MHC allele status TSV (e.g. LILAC + T1K).")
-    g_ready.add_argument("--mhc-predictor", default=None, help="MHC predictor for Vaxrank (default: mhcflurry when alleles given).")
-    g_ready.add_argument(
+    group.add_argument("--mhc-allele-status", default=None, help="MHC allele status TSV (e.g. LILAC + T1K).")
+    group.add_argument(
         "--fusions",
         action="append",
         default=None,
@@ -84,62 +84,73 @@ def _add_pipeline_input_flags(p: argparse.ArgumentParser) -> None:
             "pbfusion BEDPE or untranslated STAR-Fusion predictions)."
         ),
     )
-    g_ready.add_argument("--gene-expression", default=None, help="Linear gene TPM expression table.")
-    g_ready.add_argument("--cn-segments", default=None, help="Allele-specific copy-number segments table.")
-    g_ready.add_argument("--clonality-input", action="append", default=None, metavar="PATH", help="PURPLE / FACETS / Parakeet clonality & CN input (repeatable).")
-    g_ready.add_argument("--purity-evidence", default=None, help="Shared DNA/RNA purity_evidence.v1 JSON.")
-    g_ready.add_argument("--tumor-purity", type=float, default=None, help="Tumor purity in [0, 1].")
-    g_ready.add_argument(
+    group.add_argument("--gene-expression", default=None, help="Linear gene TPM expression table.")
+
+    group = p.add_argument_group("Tumor context")
+    group.add_argument("--cn-segments", default=None, help="Allele-specific copy-number segments table.")
+    group.add_argument("--clonality-input", action="append", default=None, metavar="PATH", help="PURPLE / FACETS / Parakeet clonality & CN input (repeatable).")
+    group.add_argument("--purity-evidence", default=None, help="Shared DNA/RNA purity_evidence.v1 JSON.")
+    group.add_argument("--tumor-purity", type=float, default=None, help="Tumor purity in [0, 1].")
+    group.add_argument(
         "--cancer-type",
         default=None,
         help="Cancer type label (e.g. LUAD, SKCM). On direct Vaxrank DNA-only runs without --rna-bam or --gene-expression, enables cohort proxy expression; when --rna-bam is set without --gene-expression, retained as sample metadata only.",
     )
-    g_ready.add_argument("--reference-fallback", default=None, choices=("never", "rna_alt", "always"))
-    g_ready.add_argument("--num-workers", type=int, default=None, help="Parallel worker count for Isovar/Vaxrank RNA assembly.")
-    g_ready.add_argument(
+
+    group = p.add_argument_group("Raw sequencing and delivery files")
+    group.add_argument("--intake", nargs="+", default=None, metavar="SRC", help="Vendor PDF (BostonGene/Tempus), manifest, dir, or cloud URIs.")
+    group.add_argument("--pdf-password", default=None, help="Password for encrypted clinical delivery PDFs.")
+    group.add_argument("--tumor-dna-fastq-1", default=None, help="Tumor DNA FASTQ, read 1.")
+    group.add_argument("--tumor-dna-fastq-2", default=None, help="Tumor DNA FASTQ, read 2.")
+    group.add_argument("--normal-dna-fastq-1", default=None, help="Matched normal DNA FASTQ, read 1.")
+    group.add_argument("--normal-dna-fastq-2", default=None, help="Matched normal DNA FASTQ, read 2.")
+    group.add_argument("--tumor-dna-bam", default=None, help="Tumor DNA BAM/CRAM needing calling or HLA slicing.")
+    group.add_argument("--normal-dna-bam", default=None, help="Matched normal DNA BAM/CRAM.")
+    group.add_argument("--rna-fastq-1", default=None, help="Tumor RNA FASTQ, read 1.")
+    group.add_argument("--rna-fastq-2", default=None, help="Tumor RNA FASTQ, read 2.")
+    group.add_argument("--rna-sra-url", default=None, help="RNA SRA URL or accession (e.g. SRR8615617).")
+    group.add_argument("--long-reads", action="store_true", help="Enable ONT/PacBio long-read mode in magnetar.")
+
+    group = p.add_argument_group("Reference")
+    group.add_argument("--species", default="human", help="Host species (default: %(default)s).")
+    group.add_argument("--genome-build", default="GRCh38", help="Reference genome build (default: %(default)s).")
+    group.add_argument("--reference-fasta", default=None, help="Genome FASTA for sequencing preparation.")
+    group.add_argument("--transcriptome-fasta", default=None, help="Transcript FASTA for RNA quantification.")
+    group.add_argument("--annotation-gtf", default=None, help="Gene annotation GTF for sequencing preparation.")
+
+    group = p.add_argument_group("Manifest and submission")
+    group.add_argument("--manifest", default=None, help="Multi-modality PatientManifest JSON/YAML (Path 4).")
+    group.add_argument("--profile", help="Magnetar site profile for a manifest workflow.")
+    group.add_argument("--allow-realign", action="store_true", help="Permit realignment explicitly marked in a manifest.")
+    group.add_argument("--submit-workflow", action="store_true",
+                       help="Submit the compiled manifest driver through runplz. May start paid workers.")
+    group.add_argument("--worker-lifetime-seconds", type=int, help="Limit each VM lifetime in seconds with --submit-workflow.")
+    group.add_argument("--reconcile-vcfs", action="store_true", help="Request consensus before Vaxrank with --submit-workflow.")
+    group.add_argument("--force-gpu", action="append", default=None, metavar="STAGE", help="Force a manifest stage ID/glob to its GPU implementation (repeatable).")
+    group.add_argument("--force-cpu", action="append", default=None, metavar="STAGE", help="Force a manifest stage ID/glob to its CPU implementation (repeatable).")
+
+    group = p.add_argument_group("Magnetar execution")
+    group.add_argument("--run-name", help="Short description for a new Magnetar run under --output.")
+    group.add_argument("--backend", choices=list(VALID_BACKENDS), help="Override the site backend (default local without a profile).")
+    group.add_argument("--gpu", dest="use_gpu", action="store_true", help="Enable GPU acceleration (Parabricks / DeepSomatic / ClairS) in magnetar.")
+    group.add_argument("--gpu-type", default=None, help="GPU model label (e.g. G4, L4, A100).")
+    group.add_argument("--ngs-preset", default="auto", help="Magnetar NGS preset override (default: auto).")
+    group.add_argument("--ngs-tools", default=None, help="Comma-separated magnetar tool override.")
+    group.add_argument("--hifiasm-minisv", action="store_true", help="Include Heng Li hifiasm normal assembly + lh3/minisv SV filtering.")
+    group.add_argument("--personal-normal-refine", action="store_true", help="Enable opt-in 100%%-read hifiasm diploid personal normal & chr6p MHC refinement.")
+    group.add_argument("--pangenome-gfa", default=None, help="Optional HPRC minigraph pangenome GFA path/URI for personal normal refinement.")
+
+    group = p.add_argument_group("Vaxrank options")
+    group.add_argument("--mhc-predictor", default=None, help="MHC predictor for Vaxrank (default: mhcflurry when alleles given).")
+    group.add_argument("--reference-fallback", default=None, choices=("never", "rna_alt", "always"), help="When to use the reference if RNA assembly fails.")
+    group.add_argument("--num-workers", type=int, default=None, help="Parallel worker count for Isovar/Vaxrank RNA assembly.")
+    group.add_argument(
         "--duplicate-candidates",
         default=None,
         choices=("error", "best", "worst"),
         help="Vaxrank/Topiary duplicate-candidate policy when isoforms produce differing scores (e.g. 'best').",
     )
-    g_ready.add_argument("--vaxrank-arg", action="append", default=None, metavar="ARG", help="Extra arg forwarded to vaxrank (repeatable).")
-
-    # Paths 2-4: Optional raw NGS inputs (delegates heavy prep to magnetar)
-    g_ngs = p.add_argument_group("Optional Raw NGS Inputs (Paths 2-4 — automatically delegates heavy prep to `magnetar`)")
-    g_ngs.add_argument("--manifest", default=None, help="Multi-modality PatientManifest JSON/YAML (Path 4).")
-    g_ngs.add_argument("--run-name", help="Short description for a new Magnetar run under --output.")
-    g_ngs.add_argument("--profile", help="Magnetar site profile for a manifest workflow.")
-    g_ngs.add_argument("--allow-realign", action="store_true", help="Permit realignment explicitly marked in a manifest.")
-    g_ngs.add_argument("--worker-lifetime-seconds", type=int, help="Require runplz to bound each submitted VM lifetime.")
-    g_ngs.add_argument("--submit-workflow", action="store_true",
-                       help="Submit the compiled manifest driver through runplz. May start paid workers.")
-    g_ngs.add_argument("--intake", nargs="+", default=None, metavar="SRC", help="Vendor PDF (BostonGene/Tempus), manifest, dir, or cloud URIs.")
-    g_ngs.add_argument("--pdf-password", default=None, help="Password for encrypted clinical delivery PDFs.")
-    g_ngs.add_argument("--tumor-dna-fastq-1", default=None)
-    g_ngs.add_argument("--tumor-dna-fastq-2", default=None)
-    g_ngs.add_argument("--normal-dna-fastq-1", default=None)
-    g_ngs.add_argument("--normal-dna-fastq-2", default=None)
-    g_ngs.add_argument("--tumor-dna-bam", default=None, help="Tumor DNA BAM/CRAM needing calling or HLA slicing.")
-    g_ngs.add_argument("--normal-dna-bam", default=None, help="Matched normal DNA BAM/CRAM.")
-    g_ngs.add_argument("--rna-fastq-1", default=None)
-    g_ngs.add_argument("--rna-fastq-2", default=None)
-    g_ngs.add_argument("--rna-sra-url", default=None, help="RNA SRA URL or accession (e.g. SRR8615617).")
-    g_ngs.add_argument("--reference-fasta", default=None)
-    g_ngs.add_argument("--transcriptome-fasta", default=None)
-    g_ngs.add_argument("--annotation-gtf", default=None)
-    g_ngs.add_argument("--long-reads", action="store_true", help="Enable ONT/PacBio long-read mode in magnetar.")
-    g_ngs.add_argument("--gpu", dest="use_gpu", action="store_true", help="Enable GPU acceleration (Parabricks / DeepSomatic / ClairS) in magnetar.")
-    g_ngs.add_argument("--gpu-type", default=None, help="GPU model label (e.g. G4, L4, A100).")
-    g_ngs.add_argument("--force-gpu", action="append", default=None, metavar="STAGE", help="Force a manifest stage ID/glob to its GPU implementation (repeatable).")
-    g_ngs.add_argument("--force-cpu", action="append", default=None, metavar="STAGE", help="Force a manifest stage ID/glob to its CPU implementation (repeatable).")
-    g_ngs.add_argument("--hifiasm-minisv", action="store_true", help="Include Heng Li hifiasm normal assembly + lh3/minisv SV filtering.")
-    g_ngs.add_argument("--personal-normal-refine", action="store_true", help="Enable opt-in 100%%-read hifiasm diploid personal normal & chr6p MHC refinement.")
-    g_ngs.add_argument("--pangenome-gfa", default=None, help="Optional HPRC minigraph pangenome GFA path/URI for personal normal refinement.")
-    g_ngs.add_argument("--backend", choices=list(VALID_BACKENDS), help="Override the site backend (default local without a profile).")
-    g_ngs.add_argument("--ngs-preset", default="auto", help="Magnetar NGS preset override (default: auto).")
-    g_ngs.add_argument("--ngs-tools", default=None, help="Comma-separated magnetar tool override.")
-    g_ngs.add_argument("--reconcile-vcfs", action="store_true", help="Reconcile multi-modality somatic SNV/SV VCFs before Vaxrank.")
-    g_ngs.add_argument("--skip-ngs", action="store_true", help="Force Path 1 (skip magnetar and run Vaxrank directly).")
+    group.add_argument("--vaxrank-arg", action="append", default=None, metavar="ARG", help="Extra arg forwarded to vaxrank (repeatable).")
 
 
 def _split_csv_flags(values: Sequence[str] | None) -> tuple[str, ...]:
@@ -240,16 +251,31 @@ def build_parser() -> argparse.ArgumentParser:
     p_check = sub.add_parser("check", aliases=["doctor"], help="Check which OpenVax tools and paths are ready locally.")
     p_check.add_argument("--json", dest="output_json", action="store_true", help="Emit readiness report as JSON.")
 
-    # explain (dry-run router preview)
-    p_exp = sub.add_parser("explain", aliases=["plan"], help="Explain which path & commands your inputs will take (without executing).")
-    _add_pipeline_input_flags(p_exp)
-    p_exp.add_argument("--json", dest="output_json", action="store_true", help="Emit route plan as JSON.")
-
-    # run
-    p_run = sub.add_parser("run", help="Auto-route inputs: run Vaxrank directly (Path 1), or run Magnetar NGS -> Vaxrank (Paths 2-4).")
-    _add_pipeline_input_flags(p_run)
-    p_run.add_argument("--dry-run", action="store_true", help="Print the chosen path & commands without executing.")
-    p_run.add_argument("--json", dest="output_json", action="store_true", help="Emit route decision as JSON.")
+    for name, summary in (
+        ("explain", "Preview the route and commands without executing them."),
+        ("run", "Choose a route from the supplied inputs and execute it."),
+    ):
+        route = sub.add_parser(
+            name, aliases=["plan"] if name == "explain" else [], help=summary,
+            usage="%(prog)s [inputs] [options]",
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+            description=(
+                f"{summary}\n\n"
+                "Ready calls, RNA and alleles   Run Vaxrank directly.\n"
+                "Calls plus raw RNA reads       Reuse calls and prepare missing inputs with Magnetar.\n"
+                "Raw reads or a delivery        Run Magnetar preparation and Vaxrank.\n"
+                "Patient manifest               Build a plan. Add --submit-workflow to execute.\n\n"
+                "Preview a plan with openvax explain --manifest patient.yaml --json"
+            ),
+        )
+        _add_pipeline_input_flags(route)
+        if name == "run":
+            route.add_argument("--dry-run", action="store_true", help="Preview without executing.")
+        route.add_argument(
+            "--json", dest="output_json", action="store_true",
+            help="Print JSON. Execution still occurs unless --dry-run is set." if name == "run"
+            else "Print the preview as JSON.",
+        )
 
     for name, description in (("status", "Inspect workflow progress, write status.html, or launch the live web console (--serve)."),
                               ("estimate", "Estimate workflow time and cost from offline rates.")):
@@ -269,26 +295,19 @@ def build_parser() -> argparse.ArgumentParser:
         else:
             view.add_argument("--rates", help="Site rate card JSON.")
 
-    for name, description in (
-        ("schedule", "Plan machines, sharding, and canonical CPU/GPU tool choices via `magnetar schedule`."),
-        ("report", "Generate an end-of-run execution report (machines, tools, timings, data) via `magnetar report`."),
-        ("dossier", "Build a self-contained HTML/SVG + JSON Sample Dossier via `magnetar dossier`."),
-    ):
-        p_fwd = sub.add_parser(name, help=description)
-        p_fwd.add_argument("magnetar_args", nargs=argparse.REMAINDER, help=f"Arguments forwarded verbatim to `magnetar {name}`.")
-
-    # ngs pass-through directly to magnetar
-    p_ngs = sub.add_parser("ngs", help="Delegate directly to `magnetar` for heavy NGS commands (intake, workflow, consensus, tools).")
-    p_ngs.add_argument("magnetar_args", nargs=argparse.REMAINDER, help="Arguments forwarded verbatim to `magnetar`.")
+    for name, description in MAGNETAR_COMMANDS.items():
+        target = "magnetar" if name == "ngs" else f"magnetar {name}"
+        forwarded = sub.add_parser(name, help=description, description=description)
+        forwarded.add_argument(
+            "magnetar_args", nargs=argparse.REMAINDER,
+            help=f"Forward arguments to {target}. See {target} --help for options.",
+        )
 
     return parser
 
 
-_PASSTHROUGH_SUBCOMMANDS = frozenset({"ngs", "schedule", "report", "dossier"})
-
-
 def _parse_passthrough(argv: Sequence[str] | None) -> argparse.Namespace | None:
-    """Bypass argparse flag parsing for Magnetar pass-through subcommands (e.g. ``openvax dossier --patient ...``)."""
+    """Bypass argparse flag parsing for Magnetar pass-through subcommands (e.g. ``openvax sample-report --patient ...``)."""
     tokens = list(sys.argv[1:] if argv is None else argv)
     force_color: bool | None = None
     idx = 0
@@ -306,7 +325,10 @@ def _parse_passthrough(argv: Sequence[str] | None) -> argparse.Namespace | None:
             idx += 1
         else:
             break
-    if idx >= len(tokens) or tokens[idx] not in _PASSTHROUGH_SUBCOMMANDS:
+    if idx < len(tokens) and tokens[idx] == "dossier":
+        print("openvax: 'dossier' was retired. Use 'openvax sample-report' instead.", file=sys.stderr)
+        raise SystemExit(2)
+    if idx >= len(tokens) or tokens[idx] not in MAGNETAR_COMMANDS:
         return None
     subcmd = tokens[idx]
     rest = tokens[idx + 1 :]
@@ -354,7 +376,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(render_check_report(report, color=use_color))
         return 0
 
-    if args.command in ("ngs", "status", "estimate", "schedule", "report", "dossier"):
+    if args.command in MAGNETAR_COMMANDS or args.command in ("status", "estimate"):
         mag_bin = shutil.which("magnetar")
         if mag_bin is None:
             print(

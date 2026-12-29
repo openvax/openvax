@@ -17,7 +17,7 @@ openvax explain --vcf somatic.vcf.gz --rna-bam tumor.bam \
 ```
 
 `explain` and `run --dry-run` preview the commands without starting a job.
-Add `--json` to inspect the plan programmatically. Use `openvax run` with the
+Use `explain --json` to inspect a plan programmatically. `run --json` still executes the selected route. Use `openvax run` with the
 same inputs when ready. Plans can include file paths and command arguments.
 Redact sensitive values before sharing them.
 
@@ -68,7 +68,7 @@ openvax status "$RUN_DIR" --watch --html
 openvax status "$RUN_DIR" --serve --port 8765
 openvax schedule case.yaml --target-minutes 60
 openvax report "$RUN_DIR" --format md
-openvax dossier --patient PT01 -o "$RUN_DIR/dossier"
+openvax sample-report --patient PT01 -o "$RUN_DIR/sample-report"
 ```
 
 Open `status.html` in that directory. The dashboard tracks a generated

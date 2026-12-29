@@ -667,6 +667,7 @@ def test_direct_vcf_only_fusion_only_and_joint_input_manifest(tmp_path, monkeypa
     )
     assert "--vcf" in dec_vcf.commands[0]
     assert "--input-manifest" not in dec_vcf.commands[0]
+    assert "--output-isovar-csv" in dec_vcf.commands[0]
     assert dec_vcf.generated_files == ()
 
     # 2. Single fusion-only: emits --fusions, no --input-manifest.
@@ -680,6 +681,7 @@ def test_direct_vcf_only_fusion_only_and_joint_input_manifest(tmp_path, monkeypa
     )
     assert dec_fus.missing_for_direct == ()
     assert "--fusions" in dec_fus.commands[0]
+    assert "--output-isovar-csv" not in dec_fus.commands[0]
     assert "--input-manifest" not in dec_fus.commands[0]
     assert dec_fus.generated_files == ()
 
@@ -1043,9 +1045,14 @@ def test_live_vaxrank_validator_accepts_direct_manifest_and_rna_modes(tmp_path):
     assert len(vaxrank_fusion.antigens_from_fusions(fusion_file).antigens) == 1
     assert topiary_fusion.detect_fusion_format(fusion_file_2) == "star_fusion"
     assert len(vaxrank_fusion.antigens_from_fusions(fusion_file_2).antigens) == 1
-    # Confirm why openvax rejects untranslated STAR-Fusion (0 antigens) and raw pbfusion (header error).
-    assert len(vaxrank_fusion.antigens_from_fusions(star_plain).antigens) == 0
-    with pytest.raises(ValueError, match="Unrecognized fusion file headers"):
+    # Older readers return no rows. Current readers reject the missing column.
+    try:
+        untranslated = vaxrank_fusion.antigens_from_fusions(star_plain)
+    except ValueError as exc:
+        assert "FUSION_TRANSL" in str(exc)
+    else:
+        assert not untranslated.antigens
+    with pytest.raises(ValueError, match=r"Unrecognized fusion (?:file )?headers"):
         topiary_fusion.detect_fusion_format(pbfusion_file)
     with pytest.raises(ValueError, match="FUSION_TRANSL"):
         route_request(OpenVaxRequest(fusions=(str(star_plain),), mhc_alleles=("HLA-A*02:01",)))
@@ -1178,7 +1185,7 @@ def test_live_vaxrank_validator_accepts_direct_manifest_and_rna_modes(tmp_path):
             assert args.reference_fallback == "always"
 
 
-def test_status_live_console_and_schedule_report_dossier_delegators(monkeypatch, capsys):
+def test_status_live_console_and_schedule_report_and_sample_report_delegators(monkeypatch, capsys):
     calls: list[list[str]] = []
     monkeypatch.setattr("shutil.which", lambda exe: exe)
 
@@ -1193,7 +1200,7 @@ def test_status_live_console_and_schedule_report_dossier_delegators(monkeypatch,
     ]) == 0
     assert cli_main(["schedule", "patient.yaml", "--target-minutes", "60", "--json"]) == 0
     assert cli_main(["report", "run_dir", "--format", "md"]) == 0
-    assert cli_main(["--no-color", "dossier", "--patient", "COLO829", "-o", "out_dir"]) == 0
+    assert cli_main(["--no-color", "sample-report", "--patient", "COLO829", "-o", "out_dir"]) == 0
     assert cli_main(["ngs", "--version"]) == 0
     assert calls == [
         [
@@ -1203,7 +1210,7 @@ def test_status_live_console_and_schedule_report_dossier_delegators(monkeypatch,
         ],
         ["magnetar", "schedule", "patient.yaml", "--target-minutes", "60", "--json"],
         ["magnetar", "report", "run_dir", "--format", "md"],
-        ["magnetar", "dossier", "--patient", "COLO829", "-o", "out_dir"],
+        ["magnetar", "sample-report", "--patient", "COLO829", "-o", "out_dir"],
         ["magnetar", "--version"],
     ]
 
@@ -1212,7 +1219,7 @@ def test_status_live_console_and_schedule_report_dossier_delegators(monkeypatch,
     tools = {t["name"] for t in json.loads(capsys.readouterr().out)["tools"]}
     assert {"topiary", "pirlygenes", "parakeet", "vaxrank", "magnetar"} <= tools
     guide_plain = render_welcome_guide(color=False)
-    for subcmd in ("openvax status", "openvax estimate", "openvax schedule", "openvax report", "openvax dossier"):
+    for subcmd in ("openvax status", "openvax estimate", "openvax schedule", "openvax report", "openvax sample-report"):
         assert subcmd in guide_plain
 
 
@@ -1324,3 +1331,53 @@ def test_validate_direct_fusion_file_handles_long_comments_and_strict_isovar_jso
         p.write_text(json.dumps(payload), encoding="utf-8")
         with pytest.raises(ValueError, match="Isovar fusion JSON"):
             validate_direct_fusion_file(p)
+
+
+def test_report_help_and_migration_without_magnetar(monkeypatch, capsys):
+    monkeypatch.setattr("shutil.which", lambda _: None)
+    for command in (["--help"], ["sample-report", "--help"]):
+        with pytest.raises(SystemExit) as exc:
+            cli_main(command)
+        assert exc.value.code == 0
+        text = capsys.readouterr().out
+        assert "sample-report" in text and "YAML" in text and "dossier" not in text
+    with pytest.raises(SystemExit) as exc:
+        cli_main(["--no-color", "dossier", "--help"])
+    assert exc.value.code == 2
+    assert "openvax sample-report" in capsys.readouterr().err
+
+
+def test_sample_report_matches_magnetar_parser(monkeypatch):
+    magnetar = pytest.importorskip("magnetar.cli")
+    parser = magnetar.build_parser()
+    monkeypatch.setattr("shutil.which", lambda _: "magnetar")
+
+    def validate(argv, **kwargs):
+        args = parser.parse_args(argv[1:])
+        assert args.command == "sample-report"
+        assert args.patient == "ID" and args.output_dir == "example" and args.output_json
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(subprocess, "run", validate)
+    assert cli_main(["sample-report", "--patient", "ID", "--output-dir", "example", "--json"]) == 0
+
+
+@pytest.mark.parametrize("flags, route", [
+    (["--vcf", "somatic.vcf", "--rna-bam", "tumor.bam", "--mhc-alleles", "HLA-A*02:01"], PATH_DIRECT),
+    (["--vcf", "somatic.vcf", "--rna-fastq-1", "reads.fq"], PATH_HYBRID),
+    (["--intake", "delivery.pdf"], PATH_RAW_NGS),
+    (["--manifest", "patient.yaml"], PATH_MULTIMODAL),
+    (["--manifest", "patient.yaml", "--submit-workflow"], PATH_MULTIMODAL),
+])
+def test_previews_agree_and_never_execute(flags, route, capsys, monkeypatch, tmp_path):
+    monkeypatch.setattr("openvax.cli.execute_route", lambda *a, **kw: pytest.fail("unexpected execution"))
+    monkeypatch.chdir(tmp_path)
+    plans = []
+    for command in (["explain"], ["run", "--dry-run"]):
+        assert cli_main([*command, *flags, "--json"]) == 0
+        plans.append(json.loads(capsys.readouterr().out))
+    assert plans[0] == plans[1]
+    assert plans[0]["path_id"] == route
+    assert not list(tmp_path.iterdir())
+    if route == PATH_MULTIMODAL:
+        assert ("--submit" in plans[0]["commands"][0]) == ("--submit-workflow" in flags)

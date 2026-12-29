@@ -88,7 +88,7 @@ OPENVAX_PATHS: tuple[PathDescription, ...] = (
         badge="HEAVY NGS VIA MAGNETAR",
         tone="magenta",
         starts_with="Raw Tumor/Normal DNA + Tumor RNA FASTQs (Illumina, ONT, or PacBio HiFi) or clinical PDF (BostonGene/Tempus)",
-        runs="magnetar on runplz (GPU Parabricks / minimap2, DeepSomatic/Severus, STAR+Arriba, Parakeet CN/LOH/HLA/clonality, Sample Dossier) -> vaxrank",
+        runs="magnetar on runplz (GPU Parabricks / minimap2, DeepSomatic/Severus, STAR+Arriba, Parakeet CN/LOH/HLA/clonality, sample report) -> vaxrank",
         skips="Nothing — runs full end-to-end NGS preparation and hands assembled outputs straight to vaxrank",
         typical_time="<1 hr on GPU cloud (GCP/Modal) to hours on CPU Slurm/HPC depending on depth",
         example_cmd="openvax run --intake delivery.pdf --backend slurm --gpu -o gs://bucket/patient1",
@@ -547,7 +547,7 @@ def validate_direct_fusion_file(path: str | Path) -> str:
     if {"fusionname", "leftgene", "rightgene"} <= header_set:
         raise ValueError(
             f"Fusion file {str(path)!r} appears to be an untranslated STAR-Fusion predictions table "
-            "(missing 'FUSION_TRANSL' column), which yields 0 antigens in Vaxrank. Re-run STAR-Fusion "
+            "(missing 'FUSION_TRANSL' column). Re-run STAR-Fusion "
             "with `--examine_coding_effect` and pass `star-fusion.fusion_predictions.abridged.coding_effect.tsv`, "
             "or supply Arriba TSV (`peptide_sequence`), a generic translated fusion TSV, or Isovar fusion JSON."
         )
@@ -843,9 +843,10 @@ def build_vaxrank_argv(req: OpenVaxRequest, *, vaxrank_bin: str = "vaxrank") -> 
         argv.extend(["--num-workers", str(req.num_workers)])
     if req.duplicate_candidates:
         argv.extend(["--duplicate-candidates", req.duplicate_candidates])
+    if has_direct_variants:
+        argv.extend(["--output-isovar-csv", str(out / "isovar" / f"{req.sample}.isovar.csv")])
     argv.extend([
         "--output-dir", str(out / "vaxrank"),
-        "--output-isovar-csv", str(out / "isovar" / f"{req.sample}.isovar.csv"),
         "--output-epitopes", str(out / "topiary" / f"{req.sample}.epitopes.tsv"),
         "--output-neoepitope-report", str(out / "topiary" / f"{req.sample}.neoepitopes.csv"),
         "--output-passing-variants-csv", str(out / "vaxrank" / f"{req.sample}.passing_variants.csv"),
@@ -1201,7 +1202,7 @@ def route_request(
                 name="Isovar + Topiary + Vaxrank ranking (single pass)",
                 engine="vaxrank",
                 status="run",
-                detail="Run Vaxrank preserving standalone isovar/ CSV, topiary/ epitope TSV, and tumor_board_dossier.json.",
+                detail="Run Vaxrank preserving standalone isovar/ CSV, topiary/ epitope TSV, and the tumor board report.",
             ),
         )
         return RouteDecision(
