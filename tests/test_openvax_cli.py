@@ -667,6 +667,7 @@ def test_direct_vcf_only_fusion_only_and_joint_input_manifest(tmp_path, monkeypa
     )
     assert "--vcf" in dec_vcf.commands[0]
     assert "--input-manifest" not in dec_vcf.commands[0]
+    assert "--output-isovar-csv" in dec_vcf.commands[0]
     assert dec_vcf.generated_files == ()
 
     # 2. Single fusion-only: emits --fusions, no --input-manifest.
@@ -680,6 +681,7 @@ def test_direct_vcf_only_fusion_only_and_joint_input_manifest(tmp_path, monkeypa
     )
     assert dec_fus.missing_for_direct == ()
     assert "--fusions" in dec_fus.commands[0]
+    assert "--output-isovar-csv" not in dec_fus.commands[0]
     assert "--input-manifest" not in dec_fus.commands[0]
     assert dec_fus.generated_files == ()
 
@@ -1043,9 +1045,14 @@ def test_live_vaxrank_validator_accepts_direct_manifest_and_rna_modes(tmp_path):
     assert len(vaxrank_fusion.antigens_from_fusions(fusion_file).antigens) == 1
     assert topiary_fusion.detect_fusion_format(fusion_file_2) == "star_fusion"
     assert len(vaxrank_fusion.antigens_from_fusions(fusion_file_2).antigens) == 1
-    # Confirm why openvax rejects untranslated STAR-Fusion (0 antigens) and raw pbfusion (header error).
-    assert len(vaxrank_fusion.antigens_from_fusions(star_plain).antigens) == 0
-    with pytest.raises(ValueError, match="Unrecognized fusion file headers"):
+    # Older readers return no rows. Current readers reject the missing column.
+    try:
+        untranslated = vaxrank_fusion.antigens_from_fusions(star_plain)
+    except ValueError as exc:
+        assert "FUSION_TRANSL" in str(exc)
+    else:
+        assert not untranslated.antigens
+    with pytest.raises(ValueError, match=r"Unrecognized fusion (?:file )?headers"):
         topiary_fusion.detect_fusion_format(pbfusion_file)
     with pytest.raises(ValueError, match="FUSION_TRANSL"):
         route_request(OpenVaxRequest(fusions=(str(star_plain),), mhc_alleles=("HLA-A*02:01",)))
