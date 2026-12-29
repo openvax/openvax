@@ -32,6 +32,13 @@ from .router import (
 from .style import Styler, visible_len
 from .version import __version__
 
+MAGNETAR_COMMANDS = {
+    "schedule": "Plan machines, sharding and CPU/GPU assignments.",
+    "report": "Summarize a run's machines, tools, timings and data.",
+    "sample-report": "Write a sample summary in HTML and YAML. Use --json to print the file paths.",
+    "ngs": "Forward a Magnetar command such as intake, workflow or consensus.",
+}
+
 _ECOSYSTEM_COMPONENTS: tuple[tuple[str, str, str, str], ...] = (
     ("vaxrank", "vaxrank", "vaxrank", "Neoantigen & tumor-specific antigen (TSA) vaccine ranking"),
     ("varcode", "varcode", "", "Genomic variant -> mutant protein effect prediction"),
@@ -180,10 +187,7 @@ def render_welcome_guide(*, color: bool = True) -> str:
         ("openvax run ...", "Auto-route: run Vaxrank directly, or run Magnetar NGS -> Vaxrank"),
         ("openvax status ...", "Inspect workflow progress or serve the live web console (--serve)"),
         ("openvax estimate ...", "Simulate workflow wall time and cost from offline site rates"),
-        ("openvax schedule ...", "Plan machines, sharding & CPU/GPU tools for a <1hr target"),
-        ("openvax report ...", "Generate end-of-run report (machines, tools, timings, data)"),
-        ("openvax dossier ...", "Build a self-contained HTML/SVG + JSON Sample Dossier"),
-        ("openvax ngs ...", "Pass any subcommand straight to `magnetar` (intake, workflow, consensus)"),
+        *((f"openvax {name} ...", description) for name, description in MAGNETAR_COMMANDS.items()),
     ]
     for cmd_s, desc in cmds:
         pad = " " * max(1, 22 - len(cmd_s))

@@ -38,7 +38,7 @@ openvax run --manifest case.yaml --profile site.yaml --run-name baseline -o ./pl
 
 Use `openvax estimate` and `openvax status` (or `openvax status --serve` for
 the live console) with the returned run directory, and `openvax schedule`,
-`openvax report`, or `openvax dossier` for planning and post-run summaries.
+`openvax report`, or `openvax sample-report` for planning and post-run summaries.
 Adding `--submit-workflow` to the manifest command starts a new run and
 may provision paid workers. See the [CLI guide](docs/index.md) for details.
 
