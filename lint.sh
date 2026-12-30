@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 if [[ -z "${PYTHON:-}" && -x .venv/bin/python ]]; then
   PYTHON=.venv/bin/python
 fi
-PYTHON="${PYTHON:-python3}"
+PYTHON="$(command -v "${PYTHON:-python3}")"
 for tool in ruff ty; do
   if ! "$PYTHON" -m "$tool" --version >/dev/null; then
     echo "Cannot run $tool. Install the development tools with $PYTHON -m pip install -e '.[dev]'." >&2

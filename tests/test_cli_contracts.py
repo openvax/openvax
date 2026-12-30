@@ -136,6 +136,7 @@ def test_lint_requires_both_checkers(tmp_path, missing, failure, status):
 [ "$1" = -m ] || exit 10
 [ "$2" != "$MISSING" ] || exit 1
 [ "$3" = --version ] && exit 0
+[ "$2" != ty ] || [ -x "$5" ] || exit 11
 echo "$2"
 [ "$2" != "$FAILURE" ] || exit 9
 exit 0
@@ -143,7 +144,13 @@ exit 0
     python.chmod(0o755)
     result = subprocess.run(
         [Path(__file__).resolve().parents[1] / "lint.sh"],
-        env={**os.environ, "PYTHON": str(python), "MISSING": missing, "FAILURE": failure},
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "PYTHON": python.name,
+            "MISSING": missing,
+            "FAILURE": failure,
+        },
         capture_output=True,
         text=True,
         check=False,
