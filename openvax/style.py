@@ -44,10 +44,12 @@ def should_use_color(*, force: bool | None = None, stream=None) -> bool:
     """Return True when ANSI colors should be emitted (respects ``NO_COLOR`` & TTY)."""
     if force is not None:
         return bool(force)
-    if os.environ.get("NO_COLOR") is not None:
+    if "NO_COLOR" in os.environ:
         return False
     if os.environ.get("FORCE_COLOR", "").strip().lower() in ("1", "true", "yes"):
         return True
+    if os.environ.get("TERM") == "dumb":
+        return False
     target = stream if stream is not None else sys.stdout
     return bool(hasattr(target, "isatty") and target.isatty())
 
