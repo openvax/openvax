@@ -34,3 +34,20 @@ from the CLI does not make it a required Python dependency.
 
 Run `node --check site/atlas/app.js` and test package search and selection
 over HTTP after changes to the map.
+
+### Add or rename a package
+
+1. Confirm the owner, repository, distribution and executable names on the
+   public default branch. Check availability before suggesting a PyPI install.
+   Link to a working guide during a rename or before publication.
+2. Add the package to `site/atlas/packages.json`. Describe its inputs, outputs
+   and when to use a neighboring tool. Include the former name in the summary
+   so readers can search for it.
+3. Compare the base install requirements with the package IDs in the map.
+   Exclude extras, developer tools and commands launched as subprocesses.
+4. Add the same repository and guide to the static directory in
+   `site/atlas/index.html`. Update the visible date, its `datetime` attribute
+   and the JSON snapshot together.
+5. Run both validation commands above. Test keyboard selection, dependencies
+   and guide links at narrow widths. With JavaScript off, open the repository
+   directory and verify the new links are available.

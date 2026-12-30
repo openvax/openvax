@@ -42,6 +42,21 @@ the live console) with the returned run directory, and `openvax schedule`,
 Adding `--submit-workflow` to the manifest command starts a new run and
 may provision paid workers. See the [CLI guide](docs/index.md) for details.
 
+## Scripting and shell completion
+
+`openvax explain --json` and `openvax run --dry-run --json` print a route
+without executing it. With `openvax run --json`, a manifest delegates JSON
+output to Magnetar. Other routes print the route decision on stdout and
+send child output to stderr. Check the exit status before using the result.
+
+To enable optional completion for OpenVax commands and flags in Bash,
+run the following in the same environment as the CLI.
+
+```sh
+python -m pip install argcomplete
+eval "$(register-python-argcomplete openvax)"
+```
+
 ## License
 
 Apache License 2.0.

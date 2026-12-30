@@ -1,5 +1,5 @@
 {
-  "snapshot": "2026-12-23",
+  "snapshot": "2026-12-30",
   "packages": [
     {
       "id": "magnetar",
@@ -13,6 +13,22 @@
       "repository": "https://github.com/openvax/magnetar",
       "guide": "https://github.com/openvax/magnetar/blob/main/docs/index.md",
       "dependencies": []
+    },
+    {
+      "id": "flyby",
+      "label": "Flyby",
+      "category": "Sequencing and workflows",
+      "tagline": "Explore one specimen",
+      "input": "Available evidence for a specimen, such as variant calls or an expression table",
+      "output": "A specimen profile and supporting tables",
+      "summary": "Flyby (formerly Ponder) is a PIRL tool for an initial look at one specimen. It can start with a subset of the available data.",
+      "boundary": "Use Magnetar to plan or run a sequencing workflow. Check the Flyby README for the command name in your checkout.",
+      "repository": "https://github.com/pirl-unc/flyby",
+      "guide": "https://github.com/pirl-unc/flyby#readme",
+      "dependencies": [
+        "datacache",
+        "mhcgnomes"
+      ]
     },
     {
       "id": "openvax",
@@ -246,7 +262,7 @@
       "output": "Dictionary and JSON representations",
       "summary": "Supplies reusable object serialization helpers.",
       "boundary": "Keeps serialization mechanics out of domain-specific classes.",
-      "repository": "https://github.com/iskandr/serializable",
+      "repository": "https://github.com/openvax/serializable",
       "dependencies": []
     },
     {
@@ -320,6 +336,21 @@
         "orfdata",
         "pyensembl",
         "mhcgnomes"
+      ]
+    },
+    {
+      "id": "pepsynth",
+      "label": "Pepsynth",
+      "category": "Reference data and evidence",
+      "tagline": "Inspect peptide datasets",
+      "input": "Published datasets and their source metadata",
+      "output": "A source catalog, Parquet tables and a release manifest",
+      "summary": "Pepsynth catalogs and harmonizes published data about peptide synthesis, solubility and stability.",
+      "boundary": "The catalog is available offline. Building a data release is a separate step.",
+      "repository": "https://github.com/openvax/pepsynth",
+      "guide": "https://github.com/openvax/pepsynth#readme",
+      "dependencies": [
+        "datacache"
       ]
     }
   ]

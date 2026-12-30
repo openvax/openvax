@@ -16,7 +16,9 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -281,10 +283,10 @@ def build_parser() -> argparse.ArgumentParser:
                               ("estimate", "Estimate workflow time and cost from offline rates.")):
         view = sub.add_parser(name, help=description)
         view.add_argument("directory", help="Magnetar workflow directory.")
-        view.add_argument("--json", action="store_true")
+        view.add_argument("--json", action="store_true", help=f"Print the workflow {name} as JSON.")
         if name == "status":
-            view.add_argument("--watch", action="store_true")
-            view.add_argument("--html", action="store_true")
+            view.add_argument("--watch", action="store_true", help="Refresh workflow progress until completion.")
+            view.add_argument("--html", action="store_true", help="Write status.html in the workflow directory.")
             view.add_argument("--serve", action="store_true", help="Serve the live auto-updating Magnetar web console.")
             view.add_argument("--host", default=None, help="Bind host for --serve (default: 127.0.0.1).")
             view.add_argument("--port", type=int, default=None, help="Bind port for --serve (default: 8765).")
@@ -339,6 +341,16 @@ def _parse_passthrough(argv: Sequence[str] | None) -> argparse.Namespace | None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
+    if "_ARGCOMPLETE" in os.environ:
+        try:
+            completion = importlib.import_module("argcomplete")
+        except ModuleNotFoundError as exc:
+            if exc.name != "argcomplete":
+                raise
+        else:
+            completion.autocomplete(parser)
+        # A completion request must never fall through to execution.
+        return 0
     args = _parse_passthrough(argv) or parser.parse_args(argv)
     use_color = should_use_color(force=args.force_color)
     st = Styler(color=use_color)
@@ -434,7 +446,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         try:
-            return execute_route(decision, dry_run=False, workflow_json=workflow_json)
+            return execute_route(
+                decision,
+                workflow_json=workflow_json,
+                redirect_child_stdout=args.output_json and not workflow_json,
+            )
         except (ValueError, OSError, RuntimeError) as exc:
             print(f"{st.red('openvax: error:', bold=True)} {exc}", file=sys.stderr)
             return 2

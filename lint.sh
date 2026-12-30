@@ -1,34 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
+cd "$(dirname "$0")"
 
-PYTHON="${PYTHON:-python3}"
-if [[ -x ".venv/bin/python" ]]; then
-  PYTHON=".venv/bin/python"
+if [[ -z "${PYTHON:-}" && -x .venv/bin/python ]]; then
+  PYTHON=.venv/bin/python
 fi
-
-if command -v ruff >/dev/null 2>&1; then
-  ruff check openvax tests
-elif "$PYTHON" -m ruff --version >/dev/null 2>&1; then
-  "$PYTHON" -m ruff check openvax tests
-fi
-echo "Passes ruff check"
-
-TY_ARGS=(check --error-on-warning openvax)
-if [[ -x ".venv/bin/python" ]]; then
-  TY_ARGS=(check --python .venv/bin/python --error-on-warning openvax)
-fi
-
-if command -v ty >/dev/null 2>&1; then
-  if [[ -x ".venv/bin/python" ]]; then
-    env -u VIRTUAL_ENV ty "${TY_ARGS[@]}"
-  else
-    ty "${TY_ARGS[@]}"
+PYTHON="$(command -v "${PYTHON:-python3}")"
+for tool in ruff ty; do
+  if ! "$PYTHON" -m "$tool" --version >/dev/null; then
+    echo "Cannot run $tool. Install the development tools with $PYTHON -m pip install -e '.[dev]'." >&2
+    exit 1
   fi
-elif "$PYTHON" -m ty --version >/dev/null 2>&1; then
-  if [[ -x ".venv/bin/python" ]]; then
-    env -u VIRTUAL_ENV "$PYTHON" -m ty "${TY_ARGS[@]}"
-  else
-    "$PYTHON" -m ty "${TY_ARGS[@]}"
-  fi
-fi
-echo "Passes ty check"
+done
+"$PYTHON" -m ruff check openvax tests
+"$PYTHON" -m ty check --python "$PYTHON" --error-on-warning openvax

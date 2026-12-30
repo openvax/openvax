@@ -38,7 +38,7 @@ dependencies = []
 vaxrank = ["vaxrank>=3.140.1", "mhcflurry"]
 ngs = ["magnetar>=0.2.0"]
 all = ["vaxrank>=3.140.1", "mhcflurry", "magnetar>=0.2.0"]
-dev = ["pytest>=8.0", "ruff>=0.8", "ty>=0.0.1a1"]
+dev = ["argcomplete>=3", "pytest>=8.0", "ruff>=0.8", "ty>=0.0.1a1"]
 
 [project.scripts]
 openvax = "openvax.cli:main"

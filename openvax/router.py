@@ -26,6 +26,7 @@ import gzip
 import json
 import shutil
 import subprocess
+import sys
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -1293,6 +1294,7 @@ def execute_route(
     *,
     dry_run: bool = False,
     workflow_json: bool = False,
+    redirect_child_stdout: bool = False,
 ) -> int:
     """Execute the routed command(s), failing fast with actionable install hints if missing.
 
@@ -1305,6 +1307,8 @@ def execute_route(
         subprocesses.
     workflow_json : bool, optional
         If ``True`` on Path 4, append ``--json`` to ``magnetar workflow build``.
+    redirect_child_stdout : bool, optional
+        Stream child output to stderr when the caller owns stdout.
 
     Returns
     -------
@@ -1354,7 +1358,9 @@ def execute_route(
         target.write_text(content, encoding="utf-8")
 
     for resolved, cmd in resolved_cmds:
-        proc = subprocess.run([resolved, *cmd[1:]], check=False)
+        proc = subprocess.run(
+            [resolved, *cmd[1:]], check=False, stdout=sys.stderr if redirect_child_stdout else None
+        )
         if proc.returncode != 0:
             if proc.returncode == 2 and decision.runs_magnetar:
                 options = [x for x in cmd if x in ("--submit", "--run-name", "--profile", "--worker-lifetime-seconds")]
